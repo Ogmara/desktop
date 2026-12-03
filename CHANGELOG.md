@@ -21,6 +21,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and is left alone. Mobile is not affected (React Native's fetch sends no
   Origin); web has no price feed.
 
+### Changed
+
+- **Release channel now comes from the tag** (`.github/workflows/build.yml`).
+  `vX.Y.Z` builds a stable release: plain file names
+  (`ogmara-1.86.1-windows-setup.exe`), published as a normal GitHub Release.
+  A tag containing `-beta` (`vX.Y.Z-beta`, `vX.Y.Z-beta.2`) or a manual run
+  keeps the `-beta` file names and the pre-release flag, for test builds. A
+  tag whose version doesn't match `package.json` now fails the build instead of
+  shipping mislabelled installers.
+
 ### Security
 
 - **`url` 2.5.8 → 2.5.9** (RUSTSEC-2026-0592, stack overflow in
