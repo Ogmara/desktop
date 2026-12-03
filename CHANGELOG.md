@@ -5,6 +5,36 @@ All notable changes to the Ogmara desktop app will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.86.1] - 2026-12-03
+
+### Fixed
+
+- **Wallet showed "Prices unavailable" for every token, on every network.**
+  `api.bitcoin.me/tokens` now sits behind a Cloudflare rule that answers 403
+  to any request carrying a foreign `Origin` header; it accepts none, or its
+  own. The Tauri HTTP plugin adds the webview origin (`tauri://localhost`) to
+  every request, so each price fetch failed. The price request now passes
+  `Origin: ""`, which makes the plugin send no Origin header. This needs the
+  plugin's `unsafe-headers` feature, now enabled in `Cargo.toml`. No other app
+  or SDK request sets a header that the feature would let through, so only the
+  price request changes. CoinGecko (exchange rates) accepts the default origin
+  and is left alone. Mobile is not affected (React Native's fetch sends no
+  Origin); web has no price feed.
+
+### Security
+
+- **`url` 2.5.8 → 2.5.9** (RUSTSEC-2026-0592, stack overflow in
+  `Url::origin()` on nested `blob:` URLs) and **`cookie` 0.18.1 → 0.18.3**
+  (RUSTSEC-2026-0594, private-cookie nonce reuse after fork). Both are Rust
+  dependencies compiled into the shipped app; lockfile-only patch bumps.
+- **`i18next` 25 → 26.7.2** (GHSA-6jcc-5g8w-32mx, `deepExtend` prototype
+  pollution / DoS; no fixed 25.x exists). Shipped code, but not reachable here:
+  the only resources are the bundled locale files. The major bump was checked
+  by rendering every key in all 7 languages (bare, `count: 1`, `count: 5` with
+  interpolation values) under 25.10.10 and 26.7.2; all 13,271 outputs were
+  identical, and synchronous `init()` → `t()` still works without awaiting.
+  `cargo audit` and `npm audit`: 0 vulnerabilities.
+
 ## [1.86.0] - 2026-11-20
 
 Message permalinks (spec 06 §6.5, `docs/planning/message-permalinks-plan.md`),

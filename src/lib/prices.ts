@@ -98,10 +98,10 @@ function nowMs(): number {
   return Date.now();
 }
 
-function fetchWithTimeout(url: string): Promise<Response> {
+function fetchWithTimeout(url: string, headers?: Record<string, string>): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT);
-  return fetch(url, { signal: controller.signal }).finally(() => clearTimeout(timer));
+  return fetch(url, { signal: controller.signal, headers }).finally(() => clearTimeout(timer));
 }
 
 function readStorage<T>(key: string): T | null {
@@ -125,7 +125,11 @@ function writeStorage(key: string, value: unknown): void {
 // --- bitcoin.me prices ---
 
 async function fetchPricesNetwork(): Promise<CachedPrices> {
-  const resp = await fetchWithTimeout(BITCOIN_ME_URL);
+  // api.bitcoin.me rejects any foreign Origin with a Cloudflare 403 (it
+  // accepts none or its own). The Tauri HTTP plugin otherwise adds the
+  // webview origin (`tauri://localhost`); an empty value makes it drop the
+  // header (requires the plugin's `unsafe-headers` feature, Cargo.toml).
+  const resp = await fetchWithTimeout(BITCOIN_ME_URL, { Origin: '' });
   if (!resp.ok) {
     throw new Error(`bitcoin.me HTTP ${resp.status}`);
   }
