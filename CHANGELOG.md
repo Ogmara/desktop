@@ -5,6 +5,18 @@ All notable changes to the Ogmara desktop app will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.87.0] - 2026-12-03
+
+### Changed
+
+- **`@noble/hashes` 1.8.0 → 2.4.0 and `@noble/ciphers` → 2.4.0**, pinned exactly
+  (runtime crypto dependencies; no advisory — alignment with `@noble/post-quantum`
+  for the planned hybrid key wrapping). Published tarballs verified: SLSA
+  provenance, no install scripts, lockfile integrity matches the registry.
+  Known-answer checks show PBKDF2, HKDF, AES-GCM, SHA-512 and Keccak-256 outputs
+  byte-identical to 1.8.0; 2.x throws on string input instead of hashing it.
+  Requires `@ogmara/sdk` 0.73.0.
+
 ## [1.86.1] - 2026-12-03
 
 ### Fixed
