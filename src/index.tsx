@@ -5,7 +5,8 @@ import { App } from './App';
 import { initI18n } from './i18n/init';
 import { initTheme } from './lib/theme';
 import { setContractAddress, setKleverNetwork } from './lib/klever';
-import { getClient, bootstrapNodeSelection } from './lib/api';
+import { getClient, bootstrapNodeSelection, resetClient, getCurrentNodeUrl } from './lib/api';
+import { decideNodeNetwork, takeNetworkAdoption } from './lib/clientNetwork';
 import { getSetting } from './lib/settings';
 import { installNetworkActivityTracker } from './lib/network-activity';
 import { isNoRedirect } from './lib/epochPeers';
@@ -103,7 +104,18 @@ bootstrapNodeSelection()
     // Fetch node config for on-chain operations (contract address + network)
     getClient().networkStats().then((stats: any) => {
       if (stats?.contract_address) setContractAddress(stats.contract_address);
-      if (stats?.network) setKleverNetwork(stats.network);
+      // The CONFIGURED network is pinned (desktop 1.88.0): a node's value is
+      // adopted only on the first boot or right after the user picked this node.
+      const d = decideNodeNetwork(stats?.network, takeNetworkAdoption(getCurrentNodeUrl()));
+      if (d.mismatch) console.warn('[network] the node reports another network than the configured one — it is not used for signing');
+      setKleverNetwork(d.network);
+      if (d.pinChanged) {
+        // Re-create the API client (and socket) so they carry `expectedNetwork`.
+        resetClient();
+        void Promise.all([import('./lib/ws'), import('./lib/vault')]).then(([w, v]) => {
+          if (w.wsIsActive()) w.initWs(v.vaultGetSigner() ?? undefined);
+        }).catch(() => undefined);
+      }
     }).catch(() => { /* node may be unreachable at startup */ });
     // Probe whether this node can host media (IPFS up). Gates the
     // attach button + image placeholders. Fire-and-forget — the signal

@@ -26,7 +26,8 @@
  */
 import { createSignal } from 'solid-js';
 import {
-  deriveVaultBackupKey,
+  deriveVaultKeksFromSig,
+  addressToPubkey,
   sealKeyVault,
   openKeyVault,
   VAULT_SIGN_CLAIM,
@@ -59,16 +60,25 @@ import {
   createVaultController,
   createTwoStepSnapshot,
   guardedForStamp,
+  usable,
   type PauseReason,
   type PublishOutcome,
 } from './keyVaultCore';
+import { createV2Engine, type V2ActionResult, type V2Status } from './keyVaultV2Core';
+import { confirmV2AbsentOnPeers } from './keyVaultV2Peers';
+import { nodePqState } from './pqNode';
 
 /**
  * What the user needs to act on, if anything (drives `KeyVaultBanner`):
  * `unreadable` / `missing` — restore is blocked; `paused` — the channel
  * keyring refused to export, so NOTHING is being backed up (see `pause`).
  */
-export type KeyVaultIssueKind = 'unreadable' | 'missing' | 'paused';
+export type KeyVaultIssueKind =
+  | 'unreadable' | 'missing' | 'paused'
+  // Vault v2 (desktop 1.88.0, clients §8.5.1), each separate from the v1 state:
+  | 'v2-unreadable' | 'v2-missing' | 'v2-needs-update'
+  /** Our recovery code's slot vanished from the v2 header: create a new code. */
+  | 'v2-code-invalid';
 export interface KeyVaultIssue {
   kind: KeyVaultIssueKind;
   /** The connected wallet the issue is about. */
@@ -96,7 +106,8 @@ export function keyVaultIssue(): KeyVaultIssue | null {
  *  that re-points the vault signer mid-flight cannot produce another
  *  account's key labelled as this one's. */
 const backupKeys = createBackupKeyCache(
-  async (wallet) => deriveVaultBackupKey(await signMessageAs(wallet, VAULT_SIGN_CLAIM)), // SDK normalizes hex/base64
+  // One signature → the v1 backup key AND the v2 SIG-slot KEK (desktop 1.88.0; SDK normalizes hex/base64).
+  async (wallet) => deriveVaultKeksFromSig(await signMessageAs(wallet, VAULT_SIGN_CLAIM)),
   (e) => e2elog('keyvault: backup-key derivation failed/declined', { err: (e as Error)?.message }),
 );
 
@@ -137,6 +148,74 @@ function markSeen(wallet: string): void {
   if (getSetting('keyVaultSeen') !== wallet) setSetting('keyVaultSeen', wallet);
 }
 
+/** `keyVaultV2Seen` holds the wallet address itself, read only while per-account storage points at it. */
+function v2SeenMarker(wallet: string): boolean | null {
+  if (getWalletScope() !== wallet) return null;
+  return getSetting('keyVaultV2Seen') === wallet;
+}
+
+/** Bumped on every v2 state change, so `keyVaultV2Status()` is reactive. */
+const [v2Tick, setV2Tick] = createSignal(0);
+/** The account whose recovery code stopped working (latched until dismissed or the session changes). */
+let codeInvalidFor: { wallet: string; generation: number } | null = null;
+
+const v2 = createV2Engine({
+  currentWallet: walletAddress,
+  generation: currentSwitchGeneration,
+  log: e2elog,
+  // An unreachable `/health` is "ask again later", never "unsupported".
+  supported: async () => {
+    const st = await nodePqState();
+    if (!st.reachable) throw new Error('node /health unavailable');
+    return st.vaultV2;
+  },
+  ensureKeys: async () => {
+    const w = walletAddress();
+    const owned = await backupKeys.ensure(w);
+    if (!owned || !w || owned.wallet !== w || !usable(owned, w) || !owned.v2Kek || !owned.v2Kek.some((b) => b !== 0)) return null;
+    return { wallet: w, sigKek: owned.v2Kek, walletPubkey: addressToPubkey(w) };
+  },
+  fetch: async () => {
+    const r = await getClient().getKeyVaultV2();
+    return r.status === 'found' ? r : { status: 'not_found' };
+  },
+  publish: async (data) => {
+    await getClient().syncKeyVaultV2(data);
+    e2elog('keyvault v2: published', { bytes: data.encrypted_vault.length });
+  },
+  // The engine re-checks the account before every import; stamp it now.
+  importKeys: (keyring) => ({
+    conv: importConvKeysFromVault(keyring.conv),
+    chan: importChannelKeysFromVault(keyring.chan, currentSwitchGeneration()),
+  }),
+  snapshot: () => twoStep.snapshot(currentSwitchGeneration()),
+  seenMarker: v2SeenMarker,
+  markSeen: (wallet) => {
+    if (getWalletScope() === wallet && getSetting('keyVaultV2Seen') !== wallet) setSetting('keyVaultV2Seen', wallet);
+  },
+  recoveryMarker: (wallet) => (getWalletScope() === wallet ? getSetting('keyVaultV2RecoverySlot') || null : null),
+  setRecoveryMarker: (wallet, idHex) => {
+    if (getWalletScope() === wallet) setSetting('keyVaultV2RecoverySlot', idHex ?? '');
+  },
+  onRecoveryCodeInvalid: (wallet) => {
+    codeInvalidFor = { wallet, generation: currentSwitchGeneration() };
+    refreshIssue();
+  },
+  confirmAbsent: confirmV2AbsentOnPeers,
+  requestPublish: () => controller.scheduleBackup(),
+  onMigrated: (wallet) => {
+    if (getWalletScope() === wallet && getSetting('keyVaultV2Nudge') === '') {
+      setSetting('keyVaultV2Nudge', 'pending');
+      setV2Tick((n) => n + 1);
+    }
+  },
+  onStateChange: () => {
+    setV2Tick((n) => n + 1);
+    refreshIssue();
+  },
+  now: Date.now,
+});
+
 // `walletAddress()` (not `vaultActiveAddress()`) + the switch generation: the
 // identity the API client's signer and `signMessageAs` are bound to, and a
 // counter bumped synchronously at the very top of every switch — see
@@ -167,6 +246,7 @@ const controller = createVaultController({
   setTimer: (fn, ms) => setTimeout(fn, ms),
   clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
   onStateChange: () => refreshIssue(),
+  v2: v2.hooks,
 });
 
 function refreshIssue(): void {
@@ -176,11 +256,26 @@ function refreshIssue(): void {
     return;
   }
   const st = controller.status();
-  if (st.restore === 'blocked' && st.blockReason) setIssueRaw({ kind: st.blockReason, wallet: w });
-  else if (st.paused) {
+  const v2now = v2.status();
+  // Both unreadable (the wallet's signature changed): the v2 recovery code is
+  // the way out, so its issue wins.
+  if (st.restore === 'blocked' && st.blockReason && !(v2now.kind === 'blocked' && v2now.reason === 'unreadable')) {
+    setIssueRaw({ kind: st.blockReason, wallet: w });
+    return;
+  }
+  if (st.paused) {
     e2elog('keyvault: backup PAUSED — keys are not being backed up', { reason: st.paused });
     setIssueRaw({ kind: 'paused', wallet: w, pause: st.paused });
-  } else setIssueRaw(null);
+    return;
+  }
+  const v2s = v2.status();
+  if (v2s.kind === 'blocked') {
+    const kind = v2s.reason === 'unreadable' ? 'v2-unreadable' : v2s.reason === 'missing' ? 'v2-missing' : 'v2-needs-update';
+    setIssueRaw({ kind, wallet: w });
+    return;
+  }
+  const c = codeInvalidFor;
+  setIssueRaw(c && c.wallet === w && c.generation === currentSwitchGeneration() ? { kind: 'v2-code-invalid', wallet: w } : null);
 }
 
 /** Forget the cached backup key + all session state (call on wallet disconnect/switch).
@@ -189,6 +284,8 @@ function refreshIssue(): void {
 export function clearKeyVaultSession(): void {
   backupKeys.clear();
   controller.clearSession();
+  v2.clearSession();
+  codeInvalidFor = null;
   refreshIssue();
 }
 
@@ -202,6 +299,7 @@ export function tryRestoreKeyVault(): void {
 /** User Retry (banner): re-check a blocked vault (e.g. after switching node). */
 export function retryKeyVault(): void {
   controller.retry();
+  if (v2.status().kind === 'blocked') v2.retry();
   refreshIssue();
 }
 
@@ -265,6 +363,75 @@ export async function replaceKeyVault(forWallet?: string, forGeneration?: number
   );
   refreshIssue();
   return out;
+}
+
+// --- Vault v2 (desktop 1.88.0, clients §8.5.1) -------------------------------------
+
+/** The v2 vault state of the active account (reactive). */
+export function keyVaultV2Status(): V2Status {
+  v2Tick();
+  return v2.status();
+}
+
+/**
+ * "Create recovery code" (Settings → Recovery code): add a RECOVERY_CODE slot
+ * for `codeBytes` (shown once, retyped by the user). `needs_mint_confirm`: no
+ * v2 vault could be confirmed — ask the user to accept the warning, then call
+ * again with `confirmUnverifiedMint`. `done` only after the node served the
+ * vault back with the slot opening.
+ */
+export async function createKeyVaultRecoveryCode(codeBytes: Uint8Array, confirmUnverifiedMint: boolean): Promise<V2ActionResult> {
+  const out = await v2.createRecoveryCode(codeBytes, confirmUnverifiedMint);
+  if (out === 'done') codeInvalidFor = null;
+  refreshIssue();
+  return out;
+}
+
+/** "Use recovery code" (banner on `v2-unreadable`, Settings). */
+export async function restoreKeyVaultWithRecoveryCode(codeBytes: Uint8Array): Promise<V2ActionResult> {
+  const out = await v2.restoreWithRecoveryCode(codeBytes);
+  refreshIssue();
+  return out;
+}
+
+/**
+ * v2 Replace, after TWO separate confirmations: a new vault root key; every
+ * key only the old v2 backup held and every older recovery code stop
+ * working. Only from `v2-unreadable` / `v2-missing`, and only for the account
+ * captured before the first confirm opened.
+ */
+export async function replaceKeyVaultV2(forWallet: string, forGeneration: number): Promise<V2ActionResult> {
+  const out = await v2.replace({ wallet: forWallet, generation: forGeneration });
+  refreshIssue();
+  return out;
+}
+
+/** Whether to show the one-time recovery-code nudge (after the first v1 → v2 migration). Reactive. */
+export function keyVaultRecoveryNudge(): boolean {
+  v2Tick();
+  if (!walletAddress() || getSetting('keyVaultV2Nudge') !== 'pending') return false;
+  const s = v2.status();
+  return s.kind === 'held' && !s.hasRecoverySlot;
+}
+
+/** Dismiss the nudge for good (also when the user follows it). */
+export function dismissKeyVaultRecoveryNudge(): void {
+  if (walletAddress()) setSetting('keyVaultV2Nudge', 'done');
+  setV2Tick((n) => n + 1);
+}
+
+/** Dismiss the "recovery code no longer valid" notice. */
+export function dismissKeyVaultCodeNotice(): void {
+  codeInvalidFor = null;
+  refreshIssue();
+}
+
+/** Run the session restore now (Settings opens it: the v2 state then reflects the node). */
+export function ensureKeyVaultRestored(): void {
+  controller.tryRestore();
+  // v1 may already be `done` while v2 is still idle (its `/health` read
+  // failed earlier this session): retry v2 alone.
+  if (v2.status().kind === 'idle') void v2.hooks.restore();
 }
 
 // Register into the crypto caches at module load (imported for side effects).

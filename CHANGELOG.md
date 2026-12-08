@@ -5,6 +5,129 @@ All notable changes to the Ogmara desktop app will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.88.0] - 2026-12-08
+
+Post-quantum hybrid key wrapping and key vault v2 (protocol §2.4, §2.5.1,
+§8.1; clients §8.2, §8.4 5b, §8.5.1; post-quantum plan Phase 5) — the same
+behaviour as web 0.88.0. Requires
+`@ogmara/sdk` 0.74.0 and works against l2-node 0.156.0+ (`/health` features
+`pq_kem_v1`, `key_vault_v2`). On a node without `pq_kem_v1` it wraps classic
+only while the post-quantum gate is off (testnet today); with the gate on
+(mainnet) such a node gets no wraps ("node needs update"). A node without
+`key_vault_v2` gets the v1 backup only.
+
+### Added
+
+- **Device KEM key.** Every account gets a random X-Wing seed in the secure
+  store (`ogmara.vault.kem_seed.<address>`, next to the X25519 secret; read
+  back before first use, removed with the account). On a node with
+  `pq_kem_v1` the device publishes a v2 binding of its current `enc_pub`
+  (signed silently by the built-in wallet, through the existing re-bind
+  backoff; postponed while the node's `/health` can't be read). A different
+  `kem_pub` is never published for one `enc_pub`: our own row carrying
+  another wallet-signed KEM key (a lost seed) rotates the whole device key.
+  The native store holds `ogmara.vault.kem_seed*` and the archived
+  `*_retired.<address>.<n>` keys as exactly 64 hex, never overwrites them with a
+  non-key value and never counts them as an account.
+- **Hybrid wrapping.** DM and channel keys are wrapped with X-Wing to every
+  device whose KEM key verifies (`verifyEncKeyKem`); this device's own wrap
+  uses its local KEM key. Unwrapping dispatches on `wrap_alg`, and a failed
+  unwrap also tries the archived keys of an earlier rotation. Devices that
+  can't take a hybrid wrap once the gate is on are skipped and shown ("this
+  person's devices / N member devices / N of your devices need an app
+  update"); a node without `pq_kem_v1`, a node whose activation value differs
+  ("node and app disagree"), and a node refusing a wrap as classic
+  (`key_wrap_pq_required`) each get their own message.
+- **Key vault v2.** The same verified wallet signature now also opens a v2
+  vault (random root key in slots). It is restored before v1, published
+  (then read back and opened) before v1, and published on its own while v1
+  is blocked; v1 keeps being written. The first v2 vault is created only as
+  decision D34 allows (a new wallet, or the 404 confirmed on other
+  `key_vault_v2` nodes). Before a vault this node lacks is called "missing"
+  (or replaced) the other nodes are asked for it; copies they serve under the
+  same root key are merged (keys and recovery slots) and copied to the
+  current node (copies under different root keys: one root key is kept, the
+  keys of all are merged); a copy in a newer format blocks as "needs an app
+  update" and is never overwritten, and a copy this wallet can't open blocks
+  as "unreadable" — the recovery code then also opens a copy only another
+  node holds. Banner states: v2 unreadable (recovery code, or Replace behind
+  two confirmations), v2 missing, v2 needs an app update, and "your recovery
+  code no longer works"; a one-time nudge suggests a recovery code after the
+  automatic v1 → v2 migration.
+- **Recovery code** (Settings → Recovery code): shown once as 9 groups,
+  confirmed by retyping 2 groups, saved only after the node serves it back.
+  "Use recovery code" opens a v2 backup the wallet can't open and re-seals
+  this wallet's slot.
+- The e2e self-check shows the local KEM key prefix, each directory row's claim
+  version and KEM key prefix, the node's PQ state and each DM key's
+  `wrap_alg`.
+
+### Changed
+
+- **The configured network is pinned** (user decision 2026-12-08). It is no
+  longer overwritten from a node's stats: a network already saved is pinned
+  on the first 1.88 boot as it is, a fresh install adopts its first node's,
+  and only an explicit node choice (node picker) moves it.
+  The API client, peer clients and the WebSocket set `expectedNetwork`, so a
+  node reporting another network is refused before anything is signed for
+  it; boot node selection skips such nodes.
+- Every DM key wrap carries its key's constant `key_ts`. A key restored from
+  the vault without one is read from this device's own wrap; a key no own
+  wrap has it for (pre-1.88) is not re-wrapped — the next send starts a fresh
+  epoch above the highest epoch held in ANY of my devices' slots.
+
+### Security
+
+- **The post-quantum gate never takes its network from a node.** Hybrid-only
+  wrapping is decided from the configured network; a node whose
+  `pq_kem_activation_ms` differs from this app's value gets no wraps.
+- **`enc_key_revoked` is not acted on from one node's answer.** The device
+  keys are rotated only when another known node on the configured network
+  that lists `pq_kem_v1` also refuses the same signed binding as revoked, at
+  most once per account per day. (Known nodes include ones the connected
+  node advertised, so this raises the bar rather than proving the revoke;
+  verifying the wallet-signed revoke itself comes later.) The old secret and
+  seed are archived first into append-only numbered slots (up to 64 per
+  account, one rotation per account at a time, and only while the live key
+  is still the one judged; with every slot used no further automatic
+  rotation runs) — never overwritten or deleted before the account is,
+  and still tried on unwrap. Without a confirmation the device keeps its
+  keys (trace only).
+  `enc_key_revocations_full` and `key_wrap_pq_required` are never retried in
+  a loop.
+- **Old clients against `key_wrap_pq_required`** (derived from reading the
+  1.87.0 code, not observed at runtime; the node answers
+  `400 {"error":"key_wrap_pq_required"}`): a DM send
+  fails with that raw error in the send bar and nothing is sent; a channel
+  cover logs the target as rejected and skips it. No crash, no retry loop.
+- Peer reads for the key-backup confirmation are capped at 10 MiB while
+  streaming and never follow redirects; device-key creation and the binding
+  flow run one at a time per account, so concurrent decrypts can't mint two
+  keys.
+- **`serde_json` 1.0.149 → 1.0.157** in the native shell (RUSTSEC-2026-0650,
+  -0649, -0659: stack overflow / RawValue validation on untrusted JSON;
+  shipped code — the shell parses node responses). `cargo audit` and
+  `npm audit`: 0 vulnerabilities.
+
+### Known limitations
+
+- A recovery code can be created and used, not yet replaced or removed (the
+  new-root-key rotation for that, with its pending-key storage, comes later).
+- Signed `key_ts` of DM keys (`?proof=1`) and the activation rotation are
+  Phase 6; today the node-served `key_ts` only feeds re-wraps, which the node
+  bounds.
+- "Needs update" is shown as counts, not per device.
+- If other nodes serve key-backup copies under DIFFERENT root keys (two
+  devices created the first one at once, or a Replace elsewhere), one root is
+  kept — nodes don't say which copy is newest — and the keys of all are
+  merged; recovery codes of the dropped root stop working (the device that
+  made one is told).
+- One node serving a backup record that CLAIMS a newer format version (an
+  older app can't verify that claim) holds the new backup in "needs an app
+  update", even when another copy opens; an unparseable record does so only
+  when no other copy opens. Nothing is overwritten either way, the v1 backup
+  keeps being written, and Retry or another node gets out of it.
+
 ## [1.87.0] - 2026-12-03
 
 ### Changed

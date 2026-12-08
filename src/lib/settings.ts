@@ -45,6 +45,16 @@ export interface Settings {
    * overwriting the real vault with a partial keyring. '' = never seen.
    */
   keyVaultSeen: string;
+  /**
+   * Key vault v2 marker (desktop 1.88.0, clients §8.5.1): the wallet address
+   * once this device opened or published that wallet's v2 vault; a later v2
+   * 404 is then `blocked:missing`, never a reason to mint.
+   */
+  keyVaultV2Seen: string;
+  /** Id (hex) of the v2 recovery-code slot this device created or opened with ('' = none). */
+  keyVaultV2RecoverySlot: string;
+  /** One-time "create a recovery code" nudge after the first v1 → v2 migration: '' / 'pending' / 'done'. */
+  keyVaultV2Nudge: '' | 'pending' | 'done';
   /** Push gateway URL. Empty = auto-derive from nodeUrl (same host, port 41722). */
   pushGatewayUrl: string;
   /** Which view the app opens to after vault unlock — `news` or `chat`. */
@@ -105,6 +115,21 @@ export interface Settings {
    * Defaults to mainnet (the production registry).
    */
   kleverNetwork: 'mainnet' | 'testnet';
+
+  /**
+   * `kleverNetwork` is PINNED (desktop 1.88.0, user decision 2026-12-08): the
+   * CONFIGURED network, set on the first boot that reaches a node and moved
+   * only by an explicit node choice. A node reporting another network is
+   * refused (`expectedNetwork`).
+   */
+  kleverNetworkPinned: boolean;
+
+  /**
+   * Nodes that last reported `key_vault_v2` in `/health` (desktop 1.88.0):
+   * node URL → time (ms) of that report. Read by the vault v2 first-mint rule
+   * (D34). Install-scoped, capped.
+   */
+  kv2Nodes: Record<string, number>;
 }
 
 const defaults: Settings = {
@@ -129,6 +154,9 @@ const defaults: Settings = {
   deviceId: '',
   encKeyBound: '',
   keyVaultSeen: '',
+  keyVaultV2Seen: '',
+  keyVaultV2RecoverySlot: '',
+  keyVaultV2Nudge: '',
   pushGatewayUrl: '',
   defaultLandingView: 'news',
   currency: 'usd',
@@ -139,6 +167,8 @@ const defaults: Settings = {
   knownNodes: [],
   defaultNodeUrl: '',
   kleverNetwork: 'mainnet',
+  kleverNetworkPinned: false,
+  kv2Nodes: {},
 };
 
 /**
@@ -170,6 +200,10 @@ const PER_ACCOUNT: ReadonlySet<keyof Settings> = new Set([
   'deviceId',
   // Whether this device has seen the account's key vault (keyVault.ts).
   'keyVaultSeen',
+  // Vault v2 (desktop 1.88.0): seen marker and our recovery-slot id.
+  'keyVaultV2Seen',
+  'keyVaultV2RecoverySlot',
+  'keyVaultV2Nudge',
 ] as (keyof Settings)[]);
 
 /** Whether a key is account-scoped rather than install-scoped. */

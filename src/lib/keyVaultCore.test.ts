@@ -361,7 +361,8 @@ test('signed out at start -> idle / unavailable, nothing touched', async () => {
 
 test('keyVault.ts: derivation signs strictly as the requested wallet; clear abandons it; exported API kept', () => {
   const src = readFileSync(new URL('./keyVault.ts', import.meta.url), 'utf8');
-  assert.match(src, /createBackupKeyCache\(\s*async \(wallet\) => deriveVaultBackupKey\(await signMessageAs\(wallet, VAULT_SIGN_CLAIM\)\)/);
+  // desktop 1.88.0: the same signature also yields the v2 SIG-slot KEK.
+  assert.match(src, /createBackupKeyCache\([\s\S]{0,200}async \(wallet\) => deriveVaultKeksFromSig\(await signMessageAs\(wallet, VAULT_SIGN_CLAIM\)\)/);
   assert.match(src, /ensureBackupKey: \(\) => backupKeys\.ensure\(walletAddress\(\)\)/);
   assert.match(src, /currentWallet: walletAddress,\s*\n\s*generation: currentSwitchGeneration,/);
   assert.doesNotMatch(src, /import \{[^}]*\bsignMessage\b[^}]*\} from '\.\/klever'/, 'never the unbound signMessage');

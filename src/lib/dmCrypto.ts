@@ -12,23 +12,30 @@
 import {
   computeConversationId,
   randomConvKey,
-  wrapConvKey,
-  unwrapConvKey,
+  wrapKeyForDevice,
+  unwrapKeyForDevice,
+  DeviceNeedsUpdateError,
+  InvalidKemKeyError,
   buildChannelKeyEnvelope,
   buildEncryptedDirectMessage,
   buildEncryptedDmEdit,
   decryptDmContent,
   encPublicKeyHex,
+  kemPublicKeyHex,
+  pqRequiredAt,
   KeyScopeKind,
-  type WrappedKey,
   type MediaDescriptor,
 } from '@ogmara/sdk';
 import { decode } from '@msgpack/msgpack';
+import { createSignal } from 'solid-js';
 import { getClient } from './api';
 import { getSigner, walletAddress } from './auth';
-import { getOrCreateEncKeypair, getOrCreateDeviceId } from './deviceEnc';
+import { getOrCreateEncKeypair, getOrCreateKemSeed, getOrCreateDeviceId, retiredDeviceKeys } from './deviceEnc';
 import { e2elog, withRetry } from './e2eDebug';
 import { currentSwitchGeneration } from './walletScope';
+import { clientNetwork } from './clientNetwork';
+import { nodePqState, rowKemPub, wrapGate } from './pqNode';
+import { KEY_WRAP_PQ_REQUIRED, nodeErrorCode } from './pqPolicy';
 
 export const toHex = (b: Uint8Array): string =>
   Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
@@ -41,6 +48,17 @@ export function fromHex(h: string): Uint8Array {
 
 /** In-memory key cache: `${conversationIdHex}:${epoch}:${author}` → 32-byte key. */
 const convKeys = new Map<string, Uint8Array>();
+/**
+ * The `key_ts` of a cached key (same cache key), when known (desktop 1.88.0):
+ * set when we establish a key, and from any fetched wrap that carries it. A
+ * DM wrap must carry its key's constant `key_ts` (protocol §8.2.3), so a key
+ * restored from the vault without one is never re-wrapped (`coverDevices`
+ * skips it; a send establishes a fresh epoch instead).
+ */
+const convKeyTs = new Map<string, number>();
+const validKeyTs = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
+/** The `wrap_alg` each fetched key came in (0 = classic, 1 = X-Wing), for diagnostics only. */
+const convKeyAlg = new Map<string, number>();
 const cacheKey = (convIdHex: string, epoch: number, author: string) =>
   `${convIdHex}:${epoch}:${author}`;
 
@@ -122,6 +140,9 @@ const establishing = new Map<string, Promise<{ key: Uint8Array; epoch: number }>
 export function clearDmKeyCache(): void {
   for (const v of convKeys.values()) v.fill(0);
   convKeys.clear();
+  convKeyTs.clear();
+  convKeyAlg.clear();
+  setSkipped({});
   establishing.clear();
   wrappedToDevices.clear();
   lastCoverMs.clear();
@@ -130,6 +151,10 @@ export function clearDmKeyCache(): void {
 export interface DeviceCtx {
   signer: ReturnType<typeof getSigner>;
   encPriv: Uint8Array;
+  /** This device's X-Wing seed (opens hybrid wraps); null if it could not be loaded (desktop 1.88.0). */
+  kemSeed: Uint8Array | null;
+  /** Its public key (hex): our own device's wrap is hybrid to it even before our row carries it. */
+  kemPubHex: string | null;
   deviceId: string;
   wallet: string;
   /**
@@ -168,10 +193,51 @@ export async function deviceCtx(): Promise<DeviceCtx | null> {
   // would publish the NEW account's real key wrapped to the OLD account's
   // registered devices. Recheck and fail closed, same as a missing signer/wallet.
   const kp = await getOrCreateEncKeypair();
+  // The KEM seed opens hybrid wraps; a failure only means hybrid wraps to this
+  // device can't be opened now (classic ones still can).
+  const kem = await getOrCreateKemSeed().catch((e) => {
+    e2elog('device KEM key unavailable', { err: (e as Error)?.message });
+    return null;
+  });
   if (currentSwitchGeneration() !== generation || getSigner() !== signer || walletAddress() !== wallet) {
+    kem?.seed.fill(0);
     return null;
   }
-  return { signer, encPriv: kp.privateKey, deviceId: getOrCreateDeviceId(), wallet, generation };
+  return {
+    signer, encPriv: kp.privateKey, kemSeed: kem?.seed ?? null, kemPubHex: kem?.kemPubHex ?? null,
+    deviceId: getOrCreateDeviceId(), wallet, generation,
+  };
+}
+
+/**
+ * Unwrap a wrap addressed to THIS device: with the current keys, then — only
+ * if that fails — with this account's archived (revoked) device keys, so a
+ * wrap made before a rotation stays openable. Dispatches on `wrap_alg`; never
+ * falls back between algorithms (SDK).
+ */
+export async function unwrapForThisDevice(
+  ctx: DeviceCtx,
+  wrap: Parameters<typeof unwrapKeyForDevice>[0],
+  target: Parameters<typeof unwrapKeyForDevice>[2],
+): Promise<Uint8Array> {
+  try {
+    return unwrapKeyForDevice(wrap, { encPriv: ctx.encPriv, kemSeed: ctx.kemSeed ?? undefined }, target);
+  } catch (first) {
+    const r = await retiredDeviceKeys(ctx.wallet).catch(() => ({ encPrivs: [], kemSeeds: [] }));
+    const hybrid = wrap.wrapAlg !== undefined && wrap.wrapAlg !== null;
+    try {
+      for (const k of hybrid ? r.kemSeeds : r.encPrivs) {
+        try {
+          return unwrapKeyForDevice(wrap, hybrid ? { encPriv: ctx.encPriv, kemSeed: k } : { encPriv: k }, target);
+        } catch {
+          /* not this one */
+        }
+      }
+    } finally {
+      for (const k of [...r.encPrivs, ...r.kemSeeds]) k.fill(0);
+    }
+    throw first;
+  }
 }
 
 /**
@@ -204,7 +270,21 @@ export function ctxStillFresh(ctx: DeviceCtx): boolean {
  * of both participants, publish one `ChannelKeyEnvelope` (0x61) per device (authored
  * by me). `peer` is always the recipient. Caches + returns my key.
  */
-export interface Target { target: string; deviceId: string; encPub: string; createdAt: number }
+export interface Target {
+  target: string; deviceId: string; encPub: string; createdAt: number;
+  /** The row's X-Wing key, set ONLY when `verifyEncKeyKem` returned `bound` for this row. */
+  kemPub?: Uint8Array;
+}
+
+/**
+ * Devices that got no wrap of MY key because they have no usable KEM key
+ * after activation (protocol §8.1.6: "device needs update"), per recipient.
+ * Reactive, for the conversation view.
+ */
+const [skipped, setSkipped] = createSignal<Record<string, { theirs: number; mine: number }>>({});
+export function dmDevicesNeedingUpdate(recipient: string): { theirs: number; mine: number } {
+  return skipped()[recipient] ?? { theirs: 0, mine: 0 };
+}
 
 /** Which `(target, deviceId)` we've already wrapped MY key to, per `${convIdHex}:${epoch}`. */
 const wrappedToDevices = new Map<string, Set<string>>();
@@ -227,9 +307,24 @@ async function getConvTargets(ctx: DeviceCtx, recipient: string): Promise<Target
     fetchKeys(recipient),
     fetchKeys(ctx.wallet),
   ]);
+  // Each row's KEM key is verified against its wallet's signature for the
+  // CONFIGURED network (the client refuses a node reporting another one).
+  const network = clientNetwork();
+  const myEncPub = encPublicKeyHex(ctx.encPriv).toLowerCase();
+  const isThisDevice = (wallet: string, k: (typeof recipKeys.keys)[number]) =>
+    wallet === ctx.wallet && (k.device_id ?? '').toLowerCase() === ctx.deviceId.toLowerCase()
+    && (k.enc_pub ?? '').toLowerCase() === myEncPub;
+  const toTarget = async (wallet: string, k: (typeof recipKeys.keys)[number]): Promise<Target> => {
+    let kemPub = await rowKemPub(k, wallet, network);
+    // THIS device: our own seed's key, even before our row carries it —
+    // otherwise our own send key would never reach this device on mainnet
+    // until the v2 binding lands.
+    if (!kemPub && ctx.kemPubHex && isThisDevice(wallet, k)) kemPub = fromHex(ctx.kemPubHex);
+    return { target: wallet, deviceId: k.device_id, encPub: k.enc_pub, createdAt: k.created_at ?? 0, kemPub };
+  };
   const raw: Target[] = [
-    ...recipKeys.keys.map((k) => ({ target: recipient, deviceId: k.device_id, encPub: k.enc_pub, createdAt: k.created_at ?? 0 })),
-    ...myKeys.keys.map((k) => ({ target: ctx.wallet, deviceId: k.device_id, encPub: k.enc_pub, createdAt: k.created_at ?? 0 })),
+    ...(await Promise.all(recipKeys.keys.map((k) => toTarget(recipient, k)))),
+    ...(await Promise.all(myKeys.keys.map((k) => toTarget(ctx.wallet, k)))),
   ];
   const byDevice = new Map<string, Target>();
   for (const t of raw) {
@@ -239,23 +334,85 @@ async function getConvTargets(ctx: DeviceCtx, recipient: string): Promise<Target
   return [...byDevice.values()];
 }
 
-/** Wrap MY `convKey` to each `target` and publish (0x61). Records coverage. 429-resilient. */
+/**
+ * Wrap MY `convKey` to each `target` and publish (0x61). Records coverage. 429-resilient.
+ *
+ * Post-quantum (desktop 1.88.0, protocol §8.1 / §8.1.6): hybrid v2 to every
+ * device with a verified KEM key on a node that takes them; classic to the
+ * rest only while the gate is off. A device that can't be wrapped to (no KEM
+ * key after activation, an unusable KEM key, or the node's
+ * `key_wrap_pq_required`) is skipped — never retried in a loop, never wrapped
+ * classic — and counted for the "needs update" notice. The recipient's
+ * devices go first: with `requireRecipient` (a NEW key) nothing is wrapped to
+ * our own devices unless at least one of theirs took it, so our own slot never
+ * holds a key the recipient can't get. Returns the targets wrapped to.
+ */
 async function wrapMyKeyToTargets(
   ctx: DeviceCtx, conversationId: Uint8Array, convIdHex: string,
-  recipient: string, convKey: Uint8Array, epoch: number, targets: Target[],
-): Promise<void> {
+  recipient: string, convKey: Uint8Array, keyTs: number, epoch: number, targets: Target[],
+  opts: { requireRecipient?: boolean } = {},
+): Promise<{ wrappedTo: Target[]; refused: number }> {
   const client = getClient();
+  // Throws PqNodeMismatchError: nothing is wrapped on a node that disagrees on activation.
+  const gate = await wrapGate();
+  const network = clientNetwork();
   const covered = wrappedToDevices.get(wrappedSetKey(convIdHex, epoch)) ?? new Set<string>();
-  for (const tg of targets) {
-    const wrapped: WrappedKey = wrapConvKey(convKey, fromHex(tg.encPub), conversationId);
-    const envelope = await buildChannelKeyEnvelope(ctx.signer!, {
-      keyScope: conversationId, scopeKind: KeyScopeKind.DM, epoch,
-      target: tg.target, deviceId: tg.deviceId, peer: recipient, wrapped,
-    });
-    await withRetry(() => client.publishKeyEnvelope(envelope), 'publish key envelope');
-    covered.add(targetKey(tg));
+  const wrappedTo: Target[] = [];
+  let theirs = 0;
+  let mine = 0;
+  let refused = 0;
+  const skip = (tg: Target, why: string) => {
+    if (why === KEY_WRAP_PQ_REQUIRED) refused++;
+    if (tg.target === recipient) theirs++;
+    else mine++;
+    e2elog('dm wrap: device skipped (needs update)', { why, target: tg.target.slice(0, 10), deviceId: tg.deviceId.slice(0, 8) });
+  };
+  const ordered = [...targets.filter((t) => t.target === recipient), ...targets.filter((t) => t.target !== recipient)];
+  try {
+    for (const tg of ordered) {
+      if (opts.requireRecipient && tg.target !== recipient && !wrappedTo.some((w) => w.target === recipient)) break;
+      if (!ctxStillFresh(ctx)) throw new Error('account changed before wrapping');
+      let wrapped;
+      try {
+        wrapped = wrapKeyForDevice(
+          convKey,
+          { encPub: fromHex(tg.encPub), kemPub: gate.hybrid ? tg.kemPub : undefined },
+          { keyScope: conversationId, scopeKind: KeyScopeKind.DM, epoch, deviceId: tg.deviceId },
+          { pqRequired: gate.pqRequired },
+        );
+      } catch (e) {
+        if (e instanceof DeviceNeedsUpdateError || e instanceof InvalidKemKeyError) {
+          skip(tg, e.name);
+          continue;
+        }
+        throw e;
+      }
+      const envelope = await buildChannelKeyEnvelope(ctx.signer!, {
+        keyScope: conversationId, scopeKind: KeyScopeKind.DM, epoch,
+        target: tg.target, deviceId: tg.deviceId, peer: recipient, wrapped, keyTs,
+        network, pqRequired: gate.pqRequired,
+      });
+      try {
+        await withRetry(() => client.publishKeyEnvelope(envelope), 'publish key envelope');
+      } catch (e) {
+        if (nodeErrorCode(e) === KEY_WRAP_PQ_REQUIRED) {
+          skip(tg, KEY_WRAP_PQ_REQUIRED);
+          continue;
+        }
+        throw e;
+      }
+      covered.add(targetKey(tg));
+      wrappedTo.push(tg);
+    }
+  } finally {
+    if (currentSwitchGeneration() === ctx.generation) {
+      wrappedToDevices.set(wrappedSetKey(convIdHex, epoch), covered);
+      if (theirs > 0 || mine > 0 || targets.some((t) => t.target === recipient)) {
+        setSkipped((prev) => ({ ...prev, [recipient]: { theirs, mine } }));
+      }
+    }
   }
-  wrappedToDevices.set(wrappedSetKey(convIdHex, epoch), covered);
+  return { wrappedTo, refused };
 }
 
 const bytesEq = (a: Uint8Array, b: Uint8Array): boolean =>
@@ -290,8 +447,20 @@ async function establishMyKey(
     throw new Error('RECIPIENT_NO_ENC_KEYS');
   }
   const convKey = randomConvKey();
-  await wrapMyKeyToTargets(ctx, conversationId, convIdHex, recipient, convKey, epoch, targets);
+  // The key's establishment time: identical in every wrap of this key (§8.2.3).
+  const keyTs = Date.now();
+  const { wrappedTo: wrapped, refused } = await wrapMyKeyToTargets(
+    ctx, conversationId, convIdHex, recipient, convKey, keyTs, epoch, targets, { requireRecipient: true },
+  );
+  if (!wrapped.some((t) => t.target === recipient)) {
+    // Every device of the recipient needs an app update: a message under this
+    // key could never be read.
+    convKey.fill(0);
+    // A node refusing the wraps as classic is its own error.
+    throw new Error(refused > 0 ? 'KEY_WRAP_PQ_REQUIRED' : 'RECIPIENT_NEEDS_UPDATE');
+  }
   cacheConvKey(cacheKey(convIdHex, epoch, ctx.wallet), convKey, ctx.generation);
+  if (currentSwitchGeneration() === ctx.generation) convKeyTs.set(cacheKey(convIdHex, epoch, ctx.wallet), keyTs);
   const confirmed = await fetchConvKey(ctx, conversationId, convIdHex, ctx.wallet, epoch);
   if (typeof confirmed !== 'string' && !bytesEq(confirmed.key, convKey)) {
     e2elog('establish: adopted node FWW key (local lost the race)', { convIdHex, epoch });
@@ -309,6 +478,39 @@ async function latestEpochFor(
   return typeof r === 'string' ? 0 : r.epoch;
 }
 
+/** At most this many own devices are read for {@link latestOwnEpoch}. */
+const MAX_OWN_DEVICES = 16;
+
+/**
+ * Highest epoch of MY key held in ANY of my own devices' slots (protocol
+ * §8.2.3: "for EACH own device_id … never mints at an epoch any own slot
+ * already holds") — not just this device's slot. A slot that can't be read
+ * counts as 0.
+ */
+async function latestOwnEpoch(ctx: DeviceCtx, conversationId: Uint8Array, convIdHex: string): Promise<number> {
+  let best = await latestEpochFor(ctx, conversationId, convIdHex, ctx.wallet);
+  let devices: string[] = [];
+  try {
+    const { keys } = await withRetry(() => getClient().getEncKeys(ctx.wallet), 'fetch own enc keys');
+    devices = [...new Set(keys.map((k) => (k.device_id ?? '').toLowerCase()))]
+      .filter((d) => /^[0-9a-f]{64}$/.test(d) && d !== ctx.deviceId.toLowerCase())
+      .slice(0, MAX_OWN_DEVICES);
+  } catch {
+    return best;
+  }
+  const epochs = await Promise.all(devices.map(async (d) => {
+    try {
+      const r = await getClient().getKeyEnvelope(convIdHex, d, ctx.wallet);
+      const e = r.envelope?.epoch ?? r.epoch;
+      return typeof e === 'number' && Number.isSafeInteger(e) && e > 0 ? e : 0;
+    } catch {
+      return 0;
+    }
+  }));
+  for (const e of epochs) best = Math.max(best, e);
+  return best;
+}
+
 /**
  * Re-key the conversation with a clean epoch bump (max(myLatest,peerLatest)+1).
  * A fresh epoch has no prior envelopes, so one establish wins FWW on EVERY device
@@ -322,7 +524,7 @@ export async function reKeyConversation(
   const conversationId = computeConversationId(ctx.wallet, recipient);
   const convIdHex = toHex(conversationId);
   const [mine, theirs] = await Promise.all([
-    latestEpochFor(ctx, conversationId, convIdHex, ctx.wallet),
+    latestOwnEpoch(ctx, conversationId, convIdHex),
     latestEpochFor(ctx, conversationId, convIdHex, recipient),
   ]);
   const epoch = Math.max(mine, theirs, 0) + 1;
@@ -350,16 +552,35 @@ async function coverDevices(
   if (now - (lastCoverMs.get(k) ?? 0) < COVER_THROTTLE_MS) return;
   lastCoverMs.set(k, now);
   try {
+    let keyTs = convKeyTs.get(cacheKey(convIdHex, epoch, ctx.wallet));
+    if (keyTs === undefined) {
+      // A key restored from the vault carries no key_ts: read it from our own
+      // slot's wrap (fetchConvKey records it). Without one the key is never
+      // re-wrapped — the next send establishes a fresh epoch instead.
+      await fetchConvKey(ctx, conversationId, convIdHex, ctx.wallet, epoch);
+      keyTs = convKeyTs.get(cacheKey(convIdHex, epoch, ctx.wallet));
+      if (keyTs === undefined) {
+        e2elog('coverDevices: key_ts of my key unknown — not re-wrapping', { convIdHex, epoch });
+        return;
+      }
+    }
     const targets = await getConvTargets(ctx, recipient);
     const done = wrappedToDevices.get(k) ?? new Set<string>();
     const missing = targets.filter((t) => !done.has(targetKey(t)));
     if (missing.length > 0) {
-      await wrapMyKeyToTargets(ctx, conversationId, convIdHex, recipient, convKey, epoch, missing);
-      e2elog('covered late devices', { convIdHex, epoch, count: missing.length });
+      const { wrappedTo } = await wrapMyKeyToTargets(ctx, conversationId, convIdHex, recipient, convKey, keyTs, epoch, missing);
+      e2elog('covered late devices', { convIdHex, epoch, count: wrappedTo.length, skipped: missing.length - wrappedTo.length });
     }
   } catch (e) {
-    lastCoverMs.set(k, 0); // failed — allow an immediate retry on the next trigger
-    e2elog('coverDevices skipped', { err: (e as Error)?.message });
+    const msg = (e as Error)?.message ?? '';
+    // A key_ts ahead of this clock (another own device's clock runs ahead), or
+    // a node that disagrees on activation, fails the same way every time:
+    // keep the throttle, never loop.
+    const name = (e as Error)?.name;
+    if (!/keyTs must not be in the future/.test(msg) && name !== 'PqNodeMismatchError' && name !== 'PqNodeNeedsUpdateError') {
+      lastCoverMs.set(k, 0); // failed — allow an immediate retry on the next trigger
+    }
+    e2elog('coverDevices skipped', { err: msg });
   }
 }
 
@@ -405,15 +626,26 @@ async function fetchConvKey(
   }
   try {
     const env = resp.envelope;
-    const wrapped: WrappedKey = {
-      ephPub: fromHex(env.eph_pub),
-      nonce: fromHex(env.nonce),
-      wrapped: fromHex(env.wrapped),
-    };
-    const key = unwrapConvKey(wrapped, ctx.encPriv, conversationId);
     const ep = resp.epoch ?? env.epoch;
+    // Dispatch on wrap_alg (absent = classic, 1 = X-Wing); never falls back.
+    // A hybrid wrap key binds scope, kind, epoch and OUR device id.
+    const key = await unwrapForThisDevice(
+      ctx,
+      {
+        ephPub: fromHex(env.eph_pub),
+        nonce: fromHex(env.nonce),
+        wrapped: fromHex(env.wrapped),
+        wrapAlg: env.wrap_alg ?? null,
+        kemCt: typeof env.kem_ct === 'string' ? fromHex(env.kem_ct) : null,
+      },
+      { keyScope: conversationId, scopeKind: KeyScopeKind.DM, epoch: env.epoch, deviceId: ctx.deviceId },
+    );
     cacheConvKey(cacheKey(convIdHex, ep, author), key, ctx.generation);
-    e2elog('fetchConvKey: unwrapped OK', { author, epoch: ep, deviceId: ctx.deviceId });
+    if (currentSwitchGeneration() === ctx.generation) {
+      if (validKeyTs(env.key_ts)) convKeyTs.set(cacheKey(convIdHex, ep, author), env.key_ts);
+      convKeyAlg.set(cacheKey(convIdHex, ep, author), env.wrap_alg ?? 0);
+    }
+    e2elog('fetchConvKey: unwrapped OK', { author, epoch: ep, deviceId: ctx.deviceId, wrapAlg: env.wrap_alg ?? 0 });
     return { key, epoch: ep };
   } catch (e) {
     // Envelope present but unwrap failed = wrap targeted a different enc_pub than
@@ -441,15 +673,28 @@ export async function ensureConvKeyForSend(
   const conversationId = computeConversationId(ctx.wallet, recipient);
   const convIdHex = toHex(conversationId);
 
+  // A key is used for sending only while its key_ts is known (every new wrap
+  // of it must carry the same key_ts, §8.2.3). One restored from the vault
+  // without it is first looked up in our own slot's wrap; if that has none
+  // either (a pre-1.88 key), a fresh epoch is established below instead.
+  const usableForSend = async (e: { key: Uint8Array; epoch: number }): Promise<boolean> => {
+    const ck = cacheKey(convIdHex, e.epoch, ctx.wallet);
+    if (convKeyTs.has(ck)) return true;
+    await fetchConvKey(ctx, conversationId, convIdHex, ctx.wallet, e.epoch);
+    if (convKeyTs.has(ck)) return true;
+    e2elog('send: my key has no key_ts (pre-1.88) — establishing a fresh epoch', { convIdHex, epoch: e.epoch });
+    return false;
+  };
+
   const cached = cachedLatest(convIdHex, ctx.wallet);
-  if (cached) {
+  if (cached && (await usableForSend(cached))) {
     void coverDevices(ctx, conversationId, convIdHex, recipient, cached.key, cached.epoch);
     if (!ctxStillFresh(ctx)) return null;
     return { convKey: cached.key, epoch: cached.epoch, conversationId, signer: ctx.signer! };
   }
 
-  const fetched = await fetchConvKey(ctx, conversationId, convIdHex, ctx.wallet);
-  if (typeof fetched !== 'string') {
+  const fetched = cached ? 'missing' : await fetchConvKey(ctx, conversationId, convIdHex, ctx.wallet);
+  if (typeof fetched !== 'string' && (await usableForSend(fetched))) {
     void coverDevices(ctx, conversationId, convIdHex, recipient, fetched.key, fetched.epoch);
     if (!ctxStillFresh(ctx)) return null;
     return { convKey: fetched.key, epoch: fetched.epoch, conversationId, signer: ctx.signer! };
@@ -461,7 +706,7 @@ export async function ensureConvKeyForSend(
   if (!inflight) {
     const started: Promise<{ key: Uint8Array; epoch: number }> = (async () => {
       const [mine, theirs] = await Promise.all([
-        latestEpochFor(ctx, conversationId, convIdHex, ctx.wallet),
+        latestOwnEpoch(ctx, conversationId, convIdHex),
         latestEpochFor(ctx, conversationId, convIdHex, recipient),
       ]);
       const epoch = Math.max(mine, theirs, 0) + 1;
@@ -650,6 +895,16 @@ export async function e2eSelfCheck(peer?: string): Promise<Record<string, unknow
   report.wallet = ctx.wallet;
   report.deviceId = ctx.deviceId;
   report.localEncPub = localEncPub;
+  // Post-quantum (desktop 1.88.0): prefixes only, never a full key.
+  const localKem = ctx.kemSeed ? kemPublicKeyHex(ctx.kemSeed) : null;
+  report.localKemPub = localKem ? `${localKem.slice(0, 16)}…` : '❌ no device KEM key';
+  report.configuredNetwork = clientNetwork();
+  try {
+    const st = await nodePqState();
+    report.nodePq = { ...st, pqRequired: pqRequiredAt(clientNetwork(), Date.now()) };
+  } catch (e) {
+    report.nodePq = `⚠️ ${(e as Error)?.message}`;
+  }
 
   try {
     const { keys } = await getClient().getEncKeys(ctx.wallet);
@@ -657,6 +912,10 @@ export async function e2eSelfCheck(peer?: string): Promise<Record<string, unknow
     report.registryEntries = keys.map((k) => ({
       device_id: k.device_id, enc_pub: k.enc_pub,
       thisDevice: (k.device_id ?? '').toLowerCase() === ctx.deviceId.toLowerCase(),
+      claimVersion: k.claim_version ?? 1,
+      kemPub: typeof k.kem_pub === 'string' ? `${k.kem_pub.slice(0, 16)}…` : null,
+      kemBound: k.kem_bound === true,
+      kemIsMine: !!localKem && typeof k.kem_pub === 'string' && k.kem_pub.toLowerCase() === localKem,
     }));
     report.bindingVerdict = !mine
       ? '❌ MY device_id is NOT in the registry — binding never landed (peers can\'t wrap to me)'
@@ -684,8 +943,10 @@ export async function e2eSelfCheck(peer?: string): Promise<Record<string, unknow
       r === 'missing' ? '❌ MISSING (no envelope for my device → "waiting for key")'
         : r === 'corrupt' ? '❌ CORRUPT (envelope found but unwrap failed → "can\'t decrypt")'
           : `✓ OK (epoch ${r.epoch})`;
-    report.myKey = verdict(mineFetch);
-    report.peerKey = verdict(peerFetch);
+    const alg = (r: typeof mineFetch, author: string) =>
+      typeof r === 'string' ? '' : ` wrap_alg=${convKeyAlg.get(cacheKey(convIdHex, r.epoch, author)) ?? '?'}`;
+    report.myKey = verdict(mineFetch) + alg(mineFetch, ctx.wallet);
+    report.peerKey = verdict(peerFetch) + alg(peerFetch, peer);
 
     // Probe the ACTUAL stored messages: payload shape + decode + decrypt outcome.
     // Catches failures BEFORE any key fetch (msgpack/shape) — which is why

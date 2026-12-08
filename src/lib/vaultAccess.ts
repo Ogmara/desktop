@@ -14,7 +14,7 @@
  */
 
 import { encryptWithKey, decryptWithKey } from './aesGcm.ts';
-import { SS, isValidAddress } from './vaultAccounts.ts';
+import { SS, MAX_RETIRED_SLOTS, isValidAddress } from './vaultAccounts.ts';
 import type { StoreLike } from './vaultDek.ts';
 import { importDek } from './vaultDek.ts';
 
@@ -199,7 +199,13 @@ export async function writeKeyFor(
  * dialogs per account, which users learn to click through.
  */
 export function keyArtefactsFor(addr: string): string[] {
-  return [SS.rawFor(addr), SS.encFor(addr), SS.modeFor(addr), SS.encPrivFor(addr)];
+  return [
+    SS.rawFor(addr), SS.encFor(addr), SS.modeFor(addr), SS.encPrivFor(addr),
+    // desktop 1.88.0: the KEM seed and the archived (revoked) device keys go
+    // with the account's encryption key, never before it.
+    SS.kemSeedFor(addr),
+    ...Array.from({ length: MAX_RETIRED_SLOTS }, (_, n) => [SS.encPrivRetiredFor(addr, n), SS.kemSeedRetiredFor(addr, n)]).flat(),
+  ];
 }
 
 async function tryDecrypt(key: CryptoKey, blob: string): Promise<string | null> {

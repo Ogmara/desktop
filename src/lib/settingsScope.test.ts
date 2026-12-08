@@ -19,6 +19,8 @@ const PER_ACCOUNT = [
   'pinnedChannels', 'mutedChannels', 'mutedUsers', 'lastChannel',
   'newsLastReadGlobal', 'newsLastReadFollowing', 'newsLastViewedAt',
   'deviceRegistered', 'encKeyBound', 'deviceId', 'keyVaultSeen',
+  // desktop 1.88.0: vault v2 markers belong to the account.
+  'keyVaultV2Seen', 'keyVaultV2RecoverySlot', 'keyVaultV2Nudge',
 ];
 
 /** Keys that belong to the install and MUST stay global. */
@@ -26,6 +28,8 @@ const INSTALL = [
   'lang', 'theme', 'designStyle', 'colorScheme', 'fontSize', 'compactLayout',
   'notificationSound', 'notificationPreview', 'pushEnabled', 'mediaAutoload',
   'nodeUrl', 'knownNodes', 'defaultNodeUrl', 'pushGatewayUrl', 'kleverNetwork',
+  // desktop 1.88.0: the network pin and the per-node key_vault_v2 record belong to the install.
+  'kleverNetworkPinned', 'kv2Nodes',
   'sidebarCollapsed', 'channelsExpanded', 'defaultLandingView', 'currency',
   'defaultFeed',
   // Deliberately global: they identify WHICH account is active, so scoping
@@ -52,7 +56,7 @@ test('every key in the real PER_ACCOUNT list is accounted for here', async () =>
   // matching decision here fails loudly.
   const src = await (await import('node:fs/promises')).readFile('src/lib/settings.ts', 'utf8');
   const block = src.slice(src.indexOf('const PER_ACCOUNT'), src.indexOf('] as (keyof Settings)[]'));
-  const declared = [...block.matchAll(/'([a-zA-Z]+)'/g)].map((m) => m[1]);
+  const declared = [...block.matchAll(/'([a-zA-Z0-9]+)'/g)].map((m) => m[1]);
   assert.deepEqual(
     declared.sort(),
     [...PER_ACCOUNT].sort(),

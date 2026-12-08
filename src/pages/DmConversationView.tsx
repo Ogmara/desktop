@@ -16,7 +16,7 @@ import { MediaUpload, type MediaAttachment } from '../components/MediaUpload';
 import { getPayloadAttachments, buildOptimisticChatPayload, safeAttachmentName } from '../lib/payload';
 import { EmojiPicker } from '../components/EmojiPicker';
 import { confirmDialog } from '../components/Dialogs';
-import { buildEncryptedDm, buildEncryptedDmEditEnvelope, decryptDmMessage, coverPeerDevices, type DmDisplay } from '../lib/dmCrypto';
+import { buildEncryptedDm, buildEncryptedDmEditEnvelope, decryptDmMessage, coverPeerDevices, type DmDisplay, dmDevicesNeedingUpdate } from '../lib/dmCrypto';
 import { encryptAndUploadFile, revokePreviewUrls } from '../lib/mediaCrypto';
 import { resolveProfile, type CachedProfile } from '../lib/profile';
 
@@ -457,7 +457,17 @@ export const DmConversationView: Component<DmConversationProps> = (props) => {
       // Recipient has no registered encryption keys → they can't receive E2E DMs.
       const msg = raw.includes('RECIPIENT_NO_ENC_KEYS')
         ? t('dm_recipient_no_encryption')
-        : raw;
+        : raw.includes('RECIPIENT_NEEDS_UPDATE')
+          ? t('dm_recipient_needs_update')
+          : raw.includes('KEY_WRAP_PQ_REQUIRED')
+            ? t('pq_wrap_refused')
+            : err?.name === 'PqNodeMismatchError'
+              ? t('pq_node_mismatch')
+              : err?.name === 'PqNodeNeedsUpdateError'
+                ? t('pq_node_needs_update')
+                : err?.name === 'PqNodeUnavailableError'
+                  ? t('pq_node_unavailable')
+                  : raw;
       setSendError(msg);
       setTimeout(() => setSendError(null), 6000);
     } finally {
@@ -713,6 +723,13 @@ export const DmConversationView: Component<DmConversationProps> = (props) => {
       </Show>
 
       <Show when={authStatus() === 'ready'}>
+        {/* Devices that got no wrap of my key: they need an app update (protocol §8.1.6). */}
+        <Show when={dmDevicesNeedingUpdate(props.peerAddress).theirs > 0}>
+          <div class="dm-send-error">{t('dm_peer_devices_need_update', { count: dmDevicesNeedingUpdate(props.peerAddress).theirs })}</div>
+        </Show>
+        <Show when={dmDevicesNeedingUpdate(props.peerAddress).mine > 0}>
+          <div class="dm-send-error">{t('dm_own_devices_need_update', { count: dmDevicesNeedingUpdate(props.peerAddress).mine })}</div>
+        </Show>
         <Show when={sendError()}>
           <div class="dm-send-error" onClick={() => setSendError(null)}>{sendError()}</div>
         </Show>

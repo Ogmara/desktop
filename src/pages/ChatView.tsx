@@ -15,7 +15,7 @@ import { onWsEvent, wsSubscribeChannels, wsUnsubscribeChannels, wsConnected } fr
 import { canPost, CHANNEL_TYPE_READ_PUBLIC, CHANNEL_TYPE_PRIVATE } from '@ogmara/sdk';
 import { resolveIsEncrypted, isChannelRecordUsable, shouldAutoJoinEncryptedChannel, resolveIsPrivateForCover } from '../lib/channelEncryption';
 import { ensureEncryptedChannelMembership } from '../lib/autoJoin';
-import { buildEncryptedChannelMsg, decryptChannelMessage, coverChannelMembers, rotateChannelKey, channelKeyStatus, channelKeyWaitMessage } from '../lib/channelCrypto';
+import { buildEncryptedChannelMsg, decryptChannelMessage, coverChannelMembers, rotateChannelKey, channelKeyStatus, channelKeyWaitMessage, channelDevicesNeedingUpdate } from '../lib/channelCrypto';
 import type { DmDisplay } from '../lib/dmCrypto';
 import { MentionPopover } from '../components/MentionPopover';
 import { CommandPopover } from '../components/CommandPopover';
@@ -2486,6 +2486,18 @@ export const ChatView: Component<ChatViewProps> = (props) => {
               </span>
             </div>
           )}
+        </Show>
+
+        {/* Devices that can't take the channel key until they update (protocol §8.1.6). */}
+        <Show when={isEncrypted() && props.channelId != null && channelDevicesNeedingUpdate(props.channelId).members > 0}>
+          <div class="broadcast-banner" role="status">
+            <span class="broadcast-banner-text">{t('channel_member_devices_need_update', { count: channelDevicesNeedingUpdate(props.channelId!).members })}</span>
+          </div>
+        </Show>
+        <Show when={isEncrypted() && props.channelId != null && channelDevicesNeedingUpdate(props.channelId).mine > 0}>
+          <div class="broadcast-banner" role="status">
+            <span class="broadcast-banner-text">{t('channel_own_devices_need_update', { count: channelDevicesNeedingUpdate(props.channelId!).mine })}</span>
+          </div>
         </Show>
 
         {/* Broadcast (read-only) channel banner — shown to non-creator/non-mod

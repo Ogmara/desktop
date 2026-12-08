@@ -13,7 +13,7 @@ import { vaultGetSigner } from './vault';
 import { t } from '../i18n/init';
 import { requireTxConfirmation } from './txConfirm';
 import { stripBidi } from './sanitize';
-import { getSetting, setSetting } from './settings';
+import { getSetting } from './settings';
 
 // Bundled logos for native Klever tokens. The Klever asset-details API's
 // logo URL for KLV currently points to a host that no longer serves the
@@ -76,9 +76,8 @@ let scAddressPinned = Boolean(scAddress);
 /** Set the Klever network provider URLs (called after fetching node stats). */
 export function setKleverNetwork(network: string): void {
   currentNetwork = network;
-  // Persist so the NEXT cold boot's SC node discovery targets this network
-  // before any node has been reached. Only mainnet/testnet are valid.
-  setSetting('kleverNetwork', network === 'testnet' ? 'testnet' : 'mainnet');
+  // Persisting is NOT done here (desktop 1.88.0): the configured network is
+  // pinned by `decideNodeNetwork` (clientNetwork.ts) and never follows a node.
   if (network === 'testnet') {
     kleverProvider = {
       api: 'https://api.testnet.klever.org',

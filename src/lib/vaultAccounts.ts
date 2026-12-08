@@ -73,7 +73,28 @@ export const SS = {
   modeFor: (a: string) => `ogmara.vault.mode.${a}`,
   /** Per-account X25519 E2E secret. Under `ogmara.vault.` for the allowlist. */
   encPrivFor: (a: string) => `ogmara.vault.enc_private_key.${a}`,
+  /**
+   * Per-account X-Wing KEM seed (desktop 1.88.0, clients §8.2 "Device KEM key
+   * lifecycle"): next to the X25519 secret, deleted only with it.
+   */
+  kemSeedFor: (a: string) => `ogmara.vault.kem_seed.${a}`,
+  /**
+   * Device keys retired by a rotation (a confirmed `enc_key_revoked` or a
+   * lost KEM seed): APPEND-ONLY numbered archives `…_retired.<addr>.<n>`,
+   * n = 0..{@link MAX_RETIRED_SLOTS}-1, each written once and never
+   * overwritten (a wrap made to an old key may still need opening), and
+   * removed only with the account.
+   */
+  encPrivRetiredFor: (a: string, n: number) => `ogmara.vault.enc_private_key_retired.${a}.${n}`,
+  kemSeedRetiredFor: (a: string, n: number) => `ogmara.vault.kem_seed_retired.${a}.${n}`,
 } as const;
+
+/**
+ * Archive slots per account and kind. Rotations are rate-limited to one per
+ * account per day, so 64 covers about two months of forced rotations; once
+ * full, no further automatic rotation runs (the old keys are never dropped).
+ */
+export const MAX_RETIRED_SLOTS = 64;
 
 /** localStorage keys. `::` is the established scope separator there. */
 export const AS = {

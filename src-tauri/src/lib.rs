@@ -514,7 +514,9 @@ fn classify_key(key: &str) -> ValueShape {
     if key == "ogmara.app_lock.pin_verify" || key.starts_with("ogmara.vault.dek") {
         return ValueShape::Ciphertext;
     }
-    if key.starts_with("ogmara.vault.enc_private_key") {
+    // The X25519 E2E secret and (desktop 1.88.0) the X-Wing KEM seed, both
+    // 32 bytes as 64 hex, plus their archived (revoked) copies.
+    if key.starts_with("ogmara.vault.enc_private_key") || key.starts_with("ogmara.vault.kem_seed") {
         return ValueShape::Hex64;
     }
     // private_key* / encrypted_key* change form on a mode switch, and anything
@@ -659,6 +661,7 @@ fn secure_store_set(app: tauri::AppHandle, key: String, value: String) -> Result
         if key == VAULT_DEK_KEY
             || key.starts_with("ogmara.vault.dek")
             || key.starts_with("ogmara.vault.enc_private_key")
+            || key.starts_with("ogmara.vault.kem_seed")
         {
             if store.get(&key).is_some() {
                 return Err(
@@ -1641,6 +1644,26 @@ mod tests {
     }
 
     #[test]
+    fn the_kem_seed_is_a_32_byte_secret_and_never_an_account() {
+        // desktop 1.88.0: the X-Wing seed (and the archived revoked keys) hold
+        // exactly 64 hex, can never be overwritten with junk, and never
+        // surface as an account in the recovery listing.
+        for k in [
+            format!("ogmara.vault.kem_seed.{A}"),
+            format!("ogmara.vault.kem_seed_retired.{A}.0"),
+            format!("ogmara.vault.enc_private_key_retired.{A}.0"),
+        ] {
+            assert!(!value_fits(&classify_key(&k), "junk"), "{k}");
+            assert!(!value_fits(&classify_key(&k), &"ab:cd".repeat(4)), "{k}");
+            assert!(value_fits(&classify_key(&k), &"a".repeat(64)), "{k}");
+            assert!(!is_wallet_key_slot(&k), "{k}");
+        }
+        let (seed, retired) = (format!("ogmara.vault.kem_seed.{A}"), format!("ogmara.vault.kem_seed_retired.{A}.0"));
+        let s = store_with(&[(&seed, &"a".repeat(64)), (&retired, &"b".repeat(64))]);
+        assert!(s.list_vault_accounts().unwrap().is_empty());
+    }
+
+    #[test]
     fn an_unknown_vault_key_defaults_to_protected() {
         // Deny-by-default: a secret added on the TS side is covered before
         // anyone remembers to update this file.
@@ -1704,6 +1727,9 @@ mod tests {
             format!("{VAULT_ENCRYPTED_KEY}.{A}"),
             format!("ogmara.vault.mode.{A}"),
             format!("ogmara.vault.enc_private_key.{A}"),
+            format!("ogmara.vault.kem_seed.{A}"),
+            format!("ogmara.vault.enc_private_key_retired.{A}.0"),
+            format!("ogmara.vault.kem_seed_retired.{A}.0"),
             VAULT_DEK_KEY.to_string(),
             "ogmara.vault.dek.mirror".to_string(),
         ] {

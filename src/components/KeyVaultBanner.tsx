@@ -24,9 +24,13 @@ import { t } from '../i18n/init';
 import { authStatus } from '../lib/auth';
 import {
   keyVaultIssue, retryKeyVault, replaceKeyVault, previewKeyVaultPrune, pruneAndRetryBackup, keyVaultGeneration,
+  replaceKeyVaultV2, restoreKeyVaultWithRecoveryCode, dismissKeyVaultCodeNotice,
+  keyVaultRecoveryNudge, dismissKeyVaultRecoveryNudge,
 } from '../lib/keyVault';
+import { navigate } from '../lib/router';
 import { replaceResultMessageKey } from '../lib/keyVaultCore';
-import { confirmDialog } from './Dialogs';
+import { parseRecoveryCode } from '@ogmara/sdk';
+import { confirmDialog, promptDialog } from './Dialogs';
 
 export const KeyVaultBanner: Component = () => {
   const [busy, setBusy] = createSignal(false);
@@ -53,10 +57,22 @@ export const KeyVaultBanner: Component = () => {
       return issue.pause === 'too_large' ? t('keyvault_paused_too_large_body')
         : issue.pause === 'overflow' ? t('keyvault_paused_overflow_body') : t('keyvault_paused_error_body');
     }
-    return issue.kind === 'unreadable' ? t('keyvault_unreadable_body') : t('keyvault_missing_body');
+    switch (issue.kind) {
+      case 'v2-unreadable': return t('keyvault_v2_unreadable_body');
+      case 'v2-missing': return t('keyvault_v2_missing_body');
+      case 'v2-needs-update': return t('keyvault_v2_needs_update_body');
+      case 'v2-code-invalid': return t('keyvault_v2_code_invalid_body');
+      case 'unreadable': return t('keyvault_unreadable_body');
+      default: return t('keyvault_missing_body');
+    }
   };
 
   const isPaused = () => keyVaultIssue()?.kind === 'paused';
+  /** Vault v2 issues (desktop 1.88.0): their own actions, never the v1 Replace. */
+  const v2Kind = () => {
+    const k = keyVaultIssue()?.kind;
+    return k && k.startsWith('v2-') ? k : null;
+  };
   const canPrune = () => keyVaultIssue()?.pause === 'too_large';
 
   /**
@@ -120,6 +136,51 @@ export const KeyVaultBanner: Component = () => {
     retryKeyVault();
   };
 
+  /**
+   * v2 Replace: TWO separate, labelled confirmations (clients §8.5.1); the
+   * second names what is lost — every key only the old v2 backup holds and
+   * every existing recovery code.
+   */
+  const handleReplaceV2 = async () => {
+    const issue = keyVaultIssue();
+    if (!issue) return;
+    const gen = keyVaultGeneration();
+    if (!(await confirmDialog(t('keyvault_v2_replace_confirm1')))) return;
+    if (!(await confirmDialog(t('keyvault_v2_replace_confirm2')))) return;
+    setBusy(true);
+    setResultMsg('');
+    try {
+      const out = await replaceKeyVaultV2(issue.wallet, gen);
+      // 'adopted': another node still had the vault — nothing was replaced, old codes still work.
+      // 'unreadable': another node holds a copy this wallet can't open — nothing replaced.
+      setResultMsg(out === 'adopted' ? '' : out === 'unreadable' ? t('keyvault_v2_peer_unreadable') : out === 'done' ? t('keyvault_v2_replaced') : out === 'needs_update' ? t('keyvault_v2_needs_update_body') : out === 'stale' ? '' : t('keyvault_replace_failed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRecoveryCode = async () => {
+    const input = await promptDialog(t('recovery_restore_explain'), { password: true });
+    if (!input) return;
+    const p = parseRecoveryCode(input);
+    if (!p.ok) {
+      setResultMsg(t('recovery_check_code'));
+      return;
+    }
+    setBusy(true);
+    setResultMsg('');
+    try {
+      const out = await restoreKeyVaultWithRecoveryCode(p.codeBytes);
+      setResultMsg(out === 'done' ? t('recovery_restored')
+        : out === 'wrong_code' ? t('recovery_wrong_code')
+          : out === 'not_allowed' ? t('recovery_no_v2_backup')
+            : out === 'needs_update' ? t('recovery_needs_update') : t('recovery_restore_failed'));
+    } finally {
+      p.codeBytes.fill(0);
+      setBusy(false);
+    }
+  };
+
   const handleReplace = async () => {
     // The confirmation is for THIS account: capture it before the (modal,
     // unbounded) wait so a switch while the dialog is open can't redirect it.
@@ -148,15 +209,27 @@ export const KeyVaultBanner: Component = () => {
             <span>{body()}</span>
           </div>
           <div class="keyvault-banner-actions">
-            <button type="button" class="keyvault-banner-btn" onClick={handleRetry} disabled={busy()}>
-              {t('keyvault_retry')}
-            </button>
+            <Show when={v2Kind() !== 'v2-code-invalid'}>
+              <button type="button" class="keyvault-banner-btn" onClick={handleRetry} disabled={busy()}>
+                {t('keyvault_retry')}
+              </button>
+            </Show>
+            <Show when={v2Kind() === 'v2-unreadable'}>
+              <button type="button" class="keyvault-banner-btn-secondary" onClick={handleRecoveryCode} disabled={busy()}>
+                {t('recovery_restore')}
+              </button>
+            </Show>
+            <Show when={v2Kind() === 'v2-unreadable' || v2Kind() === 'v2-missing'}>
+              <button type="button" class="keyvault-banner-btn-secondary" onClick={handleReplaceV2} disabled={busy()}>
+                {t('keyvault_v2_replace')}
+              </button>
+            </Show>
             <Show when={canPrune()}>
               <button type="button" class="keyvault-banner-btn-secondary" onClick={handlePrune} disabled={busy()}>
                 {t('keyvault_prune')}
               </button>
             </Show>
-            <Show when={!isPaused()}>
+            <Show when={!isPaused() && !v2Kind()}>
               <button
                 type="button"
                 class="keyvault-banner-btn-secondary"
@@ -171,7 +244,34 @@ export const KeyVaultBanner: Component = () => {
               class="keyvault-banner-dismiss"
               title={t('keyvault_dismiss')}
               aria-label={t('keyvault_dismiss')}
-              onClick={() => setDismissed(true)}
+              onClick={() => {
+                if (v2Kind() === 'v2-code-invalid') dismissKeyVaultCodeNotice();
+                setDismissed(true);
+              }}
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      </Show>
+      {/* One-time nudge after the first v1 → v2 migration (clients §8.5.1). */}
+      <Show when={authStatus() === 'ready' && !keyVaultIssue() && keyVaultRecoveryNudge()}>
+        <div class="keyvault-banner keyvault-banner-result" role="status">
+          <span>{t('recovery_nudge')}</span>
+          <div class="keyvault-banner-actions">
+            <button
+              type="button"
+              class="keyvault-banner-btn"
+              onClick={() => { dismissKeyVaultRecoveryNudge(); navigate('/settings'); }}
+            >
+              {t('recovery_create')}
+            </button>
+            <button
+              type="button"
+              class="keyvault-banner-dismiss"
+              title={t('keyvault_dismiss')}
+              aria-label={t('keyvault_dismiss')}
+              onClick={() => dismissKeyVaultRecoveryNudge()}
             >
               ✕
             </button>

@@ -644,8 +644,17 @@ test('W1: pin-on-create only for a private-range id, re-checked after the await'
 test('B2: own device re-binds when its enc key is not wallet-bound', () => {
   const src = readFileSync(new URL('./deviceEnc.ts', import.meta.url), 'utf8');
   assert.match(src, /registryBound = \(await verifyEncKeyBinding\(exact, wallet, network\)\)\.status === 'bound';/);
-  assert.match(src, /registryOk = registryOk && registryBound;/);
-  assert.match(src, /if \(registryOk && getSetting\('encKeyBound'\) === marker\) return;/);
+  // desktop 1.88.0: a bound row without OUR verified KEM key re-binds (v2); one
+  // carrying ANOTHER KEM key for our enc_pub is never re-published over.
+  assert.match(src, /registryOk = registryOk && registryBound && !needsKem;/);
+  assert.match(src, /const v = await verifyEncKeyKem\(exact, wallet, network\);/);
+  // A lost seed (our enc_pub carries ANOTHER wallet-signed KEM key) rotates the
+  // device key; a node's enc_key_revoked rotates only when a second node confirms.
+  assert.match(src, /if \(kemConflict\) \{[\s\S]{0,500}rotateDeviceKeys\(wallet, stale, 'kem_conflict', kp\.privateKey\)/);
+  assert.match(src, /if \(await revokeConfirmedByPeer\(wallet, envelope, stale\)\) \{/);
+  assert.match(src, /if \(registryOk && \(!registryBound \|\| needsKem\)\) \{/);
+  assert.match(src, /kemPubHex: kem\?\.kemPubHex,/);
+  assert.match(src, /if \(registryOk && markerOk\(\)\) return;/);
   // Re-bind bounded: never on nodes that keep no bindings, backoff per (wallet, device, enc_pub).
   assert.match(src, /if \(!nodeKeepsBindings\(health\)\) \{/);
   assert.match(src, /if \(!rebindAllowed\(walletStore, wallet, deviceId, kp\.publicKeyHex, Date\.now\(\), true\)\) \{/);

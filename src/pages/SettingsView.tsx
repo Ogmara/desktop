@@ -32,6 +32,7 @@ import { isLockEnabled, hasPinSetup, removePin, verifyPin, getLockTimeout, setLo
 import { vaultDecryptAllToRaw, vaultIsEncrypted } from '../lib/vault';
 import { enableNotifications, disableNotifications } from '../lib/push';
 import { PinSetup } from '../PinSetup';
+import { RecoveryCodeSettings } from '../components/RecoveryCodeSettings';
 
 const LANGUAGE_NAMES: Record<string, string> = {
   en: 'English',
@@ -391,6 +392,10 @@ export const SettingsView: Component = () => {
           <h3>{t('settings_security')}</h3>
           <PinLockSection />
         </section>
+      </Show>
+
+      <Show when={authStatus() === 'ready'}>
+        <RecoveryCodeSettings />
       </Show>
 
       <section class="settings-section">

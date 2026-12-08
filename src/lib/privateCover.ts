@@ -364,6 +364,11 @@ export interface CoverTarget {
   encPub: string;
   /** Dedupe order: the SIGNED binding `ts` for verified rows, node `created_at` for public rows. */
   createdAt: number;
+  /**
+   * The device's X-Wing key, set ONLY when `verifyEncKeyKem` returned `bound`
+   * for this row (desktop 1.88.0): the wrap is then hybrid v2.
+   */
+  kemPub?: Uint8Array;
 }
 
 export const coverTargetKey = (t: { target: string; deviceId: string }): string => `${t.target}:${t.deviceId}`;
@@ -391,6 +396,12 @@ export interface TargetDeps {
   /** Serialized `filterVerifiedMembers` with the per-account proof cache. */
   verifyMembers(wallets: string[], opts: VerifyOptions): Promise<VerifyResult>;
   verifyBinding: BindingVerifier;
+  /**
+   * The row's verified X-Wing key (`verifyEncKeyKem` → `bound` for exactly
+   * this row), or `undefined` (desktop 1.88.0). Asked only for the rows that
+   * are wrapped to. Absent = no KEM keys (classic only).
+   */
+  kemPubOf?(row: EncKeyRow, wallet: string, network: string): Promise<Uint8Array | undefined>;
   activationMs(network: string): number;
   store: WalletStore;
   fresh(): boolean;
@@ -471,16 +482,27 @@ export async function resolveCoverTargets(deps: TargetDeps, args: TargetArgs): P
     rowsByWallet.set(w, Array.isArray(rows) ? rows.filter((r) => r && r.revoked !== true) : []);
   }
 
+  /** The kept rows as targets, each with its verified KEM key (if any). */
+  const withKem = async (byDevice: Map<string, { t: CoverTarget; rec: EncKeyRow }>): Promise<CoverTarget[]> => {
+    const out: CoverTarget[] = [];
+    for (const { t, rec } of byDevice.values()) {
+      const kemPub = deps.kemPubOf ? await deps.kemPubOf(rec, t.target, network) : undefined;
+      assertFresh(fresh);
+      out.push(kemPub ? { ...t, kemPub } : t);
+    }
+    return out;
+  };
+
   if (mode === 'public') {
-    const byDevice = new Map<string, CoverTarget>();
+    const byDevice = new Map<string, { t: CoverTarget; rec: EncKeyRow }>();
     for (const [w, rows] of rowsByWallet) {
       for (const k of rows) {
         const t = { target: w, deviceId: k.device_id, encPub: k.enc_pub, createdAt: k.created_at ?? 0 };
         const prev = byDevice.get(coverTargetKey(t));
-        if (!prev || t.createdAt > prev.createdAt) byDevice.set(coverTargetKey(t), t);
+        if (!prev || t.createdAt > prev.t.createdAt) byDevice.set(coverTargetKey(t), { t, rec: k });
       }
     }
-    return { targets: [...byDevice.values()], mode, incomplete };
+    return { targets: await withKem(byDevice), mode, incomplete };
   }
 
   // Only wallets with an uncovered device need (re-)verification this pass.
@@ -494,7 +516,7 @@ export async function resolveCoverTargets(deps: TargetDeps, args: TargetArgs): P
   );
   incomplete ||= sel.incomplete;
 
-  const byDevice = new Map<string, CoverTarget>();
+  const byDevice = new Map<string, { t: CoverTarget; rec: EncKeyRow }>();
   let unbound = 0;
   let invalid = 0;
   for (const w of sel.wallets) {
@@ -510,13 +532,13 @@ export async function resolveCoverTargets(deps: TargetDeps, args: TargetArgs): P
       const ts = typeof k.ts === 'number' && Number.isSafeInteger(k.ts) ? k.ts : -1;
       const t = { target: w, deviceId: k.device_id, encPub: k.enc_pub, createdAt: ts };
       const prev = byDevice.get(coverTargetKey(t));
-      if (!prev || t.createdAt > prev.createdAt) byDevice.set(coverTargetKey(t), t);
+      if (!prev || t.createdAt > prev.t.createdAt) byDevice.set(coverTargetKey(t), { t, rec: k });
     }
   }
   if (unbound > 0 || invalid > 0) {
     deps.log('channel cover: enc keys refused (not wallet-bound / invalid binding)', { channelId, unbound, invalid });
   }
-  return { targets: [...byDevice.values()], mode, incomplete };
+  return { targets: await withKem(byDevice), mode, incomplete };
 }
 
 // --- Scheduling helpers -----------------------------------------------------------
