@@ -5,6 +5,36 @@ All notable changes to the Ogmara desktop app will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.88.1] - 2026-12-09
+
+Follow-up to 1.88.0 from the mobile 0.62.0 audits (cross-client patch).
+
+### Fixed
+
+- **Messages could become unreadable after a device-key rotation.** A channel
+  key wrapped to this device before its key was rotated failed author
+  verification with the current keys only; it is now verified again with each
+  retired key (only when the unwrap itself failed, retired keys wiped after
+  use), also for this device's own wraps in the epoch flow.
+- **Key backup v2 "Replace" minted even when the check of the other nodes
+  itself failed** (it read as "no other copy"); it now fails instead and
+  replaces nothing. (Peers that answer nothing or time out still count as having
+  no copy, as before — Replace is the user's explicit, twice-confirmed choice.)
+  The shared vault engine is identical in web, desktop, mobile and the bot.
+- "N devices need an update" notices use the singular for one device.
+
+### Security
+
+- **A node listing thousands of device rows could freeze a DM send.** Each row's
+  post-quantum key was verified in one unbounded batch; now only the newest row
+  per device, at most 32 per wallet, verified one at a time with yields (nodes
+  keep at most 10 active keys per wallet, so honest nodes are unaffected).
+
+### Added
+
+- E2E self-check lists the wrap algorithm of recently unwrapped
+  channel keys (0 classic, 1 hybrid; key prefixes only).
+
 ## [1.88.0] - 2026-12-08
 
 Post-quantum hybrid key wrapping and key vault v2 (protocol §2.4, §2.5.1,

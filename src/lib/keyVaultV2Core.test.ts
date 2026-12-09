@@ -556,3 +556,14 @@ test('audit W-R6-1/W-R6-2: the recovery code merges every copy it opens; peer ga
   await e2.hooks.restore();
   assert.equal(e2.status().kind, 'held', 'garbage from one peer did not block the good copy');
 });
+
+test('Replace never mints when the other nodes cannot be asked (peers unknown → failed)', async () => {
+  const w = world();
+  w.seen = true; // a v2 vault this device has seen; this node has no copy
+  const e = engineFor(w, { confirmAbsent: async () => { throw new Error('peers unreachable'); } });
+  await e.hooks.restore();
+  assert.deepEqual(e.status(), { kind: 'blocked', reason: 'missing' });
+  assert.equal(await e.replace(stamp(w)), 'failed');
+  assert.equal(w.publishes, 0, 'nothing minted or published');
+  assert.equal(w.node, null);
+});

@@ -42,7 +42,6 @@ import {
   verifyEncKeyBinding,
   encPublicKeyHex,
   verifyChannelKeyWrap,
-  makeOwnWrapFetcher,
   discoverNodesViaSc,
   KeyCommitmentConflictError,
   KeyEnvelopeRateLimitedError,
@@ -62,6 +61,7 @@ import { getClient, getKnownNodes, getCurrentNodeUrl } from './api';
 import { e2elog, withRetry } from './e2eDebug';
 import { clientNetwork } from './clientNetwork';
 import { rowKemPub, wrapGate, type WrapGate } from './pqNode';
+import { clearChannelWrapAlgs, noteChannelWrapAlg } from './wrapAlgDiag';
 import {
   deviceCtx, toHex, fromHex, toBytes, unwrapForThisDevice,
   notifyKeyringChanged, requestVaultRestore, ctxStillFresh,
@@ -87,7 +87,7 @@ import {
   type DrivePlan, type ChannelKeyStatus,
 } from './epochDriver';
 import { queryPeerCommitments, selectPeerCandidates, probePeers, markNoRedirect } from './epochPeers';
-import { ensureDeviceEncBinding } from './deviceEnc';
+import { ensureDeviceEncBinding, retiredDeviceKeys } from './deviceEnc';
 import { isPublicRangeChannelId } from './channelEncryption';
 
 export type { ChannelKeyStatus } from './epochDriver';
@@ -346,6 +346,7 @@ registerWalletSwitchReset(resetCoverState);
 
 export function clearChannelKeyCache(): void {
   keys.clear();
+  clearChannelWrapAlgs();
   resetCoverState();
 }
 
@@ -549,16 +550,60 @@ const toEpochTarget = (t: CoverTarget, hybrid: boolean): EpochKeyTarget | null =
     : null;
 
 /** Our own slot's wrap at `epoch`, VERIFIED (author, membership, binding, commitment); null when absent / unverifiable. */
+/**
+ * `verifyChannelKeyWrap`, and when only the UNWRAP failed, again with each of
+ * this account's retired device keys (desktop 1.88.1, mobile 0.62.0 security
+ * audit W2): a wrap made to this device before a device-key rotation must
+ * keep verifying — the node's slot for (device, epoch) already holds it, so
+ * nobody re-wraps to the new key. Retired keys are wiped after use; no other
+ * check is relaxed.
+ */
+async function verifyChannelKeyWrapAnyKey(
+  env: Parameters<typeof verifyChannelKeyWrap>[0],
+  vctx: Parameters<typeof verifyChannelKeyWrap>[1],
+): Promise<Awaited<ReturnType<typeof verifyChannelKeyWrap>>> {
+  const v = await verifyChannelKeyWrap(env, vctx);
+  if (v.ok || v.reason !== 'unwrap_failed') return v;
+  const retired = await retiredDeviceKeys(vctx.self).catch(() => ({ encPrivs: [] as Uint8Array[], kemSeeds: [] as Uint8Array[] }));
+  try {
+    // Classic wraps open with an old enc key; hybrid ones need only the seed.
+    for (const encPriv of retired.encPrivs) {
+      const r = await verifyChannelKeyWrap(env, { ...vctx, encPriv, kemSeed: undefined });
+      if (r.ok) return r;
+    }
+    for (const kemSeed of retired.kemSeeds) {
+      const r = await verifyChannelKeyWrap(env, { ...vctx, kemSeed });
+      if (r.ok) return r;
+    }
+    return v;
+  } finally {
+    for (const b of [...retired.encPrivs, ...retired.kemSeeds]) b.fill(0);
+  }
+}
+
+/**
+ * Our own slot's wrap, author-verified — the SDK's `makeOwnWrapFetcher`,
+ * composed here so a wrap from before a device-key rotation still verifies
+ * (retired-key fallback, desktop 1.88.1).
+ */
 function ownWrapFetcher(ctx: DeviceCtx, channelId: number, network: string, mode: 'verify' | 'public' | 'defer') {
-  return makeOwnWrapFetcher(
-    getClient(),
-    {
-      self: ctx.wallet, deviceId: ctx.deviceId, network, channelId, encPriv: ctx.encPriv,
-      kemSeed: ctx.kemSeed ?? undefined,
-      isVerifiedMember: memberCheck(ctx, channelId, network, mode),
-    },
-    (reason) => e2elog('channel epoch: own wrap rejected', { channelId, reason }),
-  );
+  const scopeHex = toHex(computeChannelScope(channelId));
+  const vctx = {
+    self: ctx.wallet, deviceId: ctx.deviceId, network, channelId, encPriv: ctx.encPriv,
+    kemSeed: ctx.kemSeed ?? undefined,
+    isVerifiedMember: memberCheck(ctx, channelId, network, mode),
+  };
+  return async (epoch: number) => {
+    const resp = await getClient().getKeyEnvelope(scopeHex, ctx.deviceId, '', epoch, { proof: true });
+    if (!resp.envelope) return null;
+    const v = await verifyChannelKeyWrapAnyKey(resp.envelope, { ...vctx, epoch });
+    if (!v.ok) {
+      e2elog('channel epoch: own wrap rejected', { channelId, reason: v.reason });
+      return null;
+    }
+    noteChannelWrapAlg(scopeHex, epoch, resp.envelope.wrap_alg);
+    return v.wrap;
+  };
 }
 
 // --- Fetch (decrypt path) ------------------------------------------------------------------
@@ -612,7 +657,7 @@ async function fetchChannelKey(
       return 'missing';
     }
     if (!fresh()) return 'missing';
-    const v = await verifyChannelKeyWrap(env, {
+    const v = await verifyChannelKeyWrapAnyKey(env, {
       self: ctx.wallet, deviceId: ctx.deviceId, network, channelId, encPriv: ctx.encPriv,
       kemSeed: ctx.kemSeed ?? undefined,
       epoch: epoch ?? env.epoch,
@@ -628,6 +673,7 @@ async function fetchChannelKey(
       return v.reason === 'author_not_verified_member' ? 'missing' : 'corrupt';
     }
     const w = v.wrap;
+    noteChannelWrapAlg(scopeHex, w.epoch, env.wrap_alg);
     // Our own slot always; `ownSlot` only when the wrap's verified author is our own wallet.
     cacheVerified(ctx, channelId, network, w.epoch, w.key, { keyTs: w.keyTs, keyCommitment: w.keyCommitment }, {
       source: 'wrap', author: w.wallet, nodeHighest: nv.highest,
@@ -658,6 +704,7 @@ async function fetchChannelKey(
       { keyScope: scope, scopeKind: KeyScopeKind.Channel, epoch: env.epoch, deviceId: ctx.deviceId },
     );
     if (!fresh()) return 'missing';
+    noteChannelWrapAlg(scopeHex, env.epoch, env.wrap_alg);
     // The keyring never overwrites a held key (same key: merged; a different
     // one is kept as an alternate or refused) — a legacy fetch can never demote it.
     // Not held (switch / refused, nothing else there) is `missing`, never an

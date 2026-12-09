@@ -35,6 +35,7 @@ import { e2elog, withRetry } from './e2eDebug';
 import { currentSwitchGeneration } from './walletScope';
 import { clientNetwork } from './clientNetwork';
 import { nodePqState, rowKemPub, wrapGate } from './pqNode';
+import { channelWrapAlgs } from './wrapAlgDiag';
 import { KEY_WRAP_PQ_REQUIRED, nodeErrorCode } from './pqPolicy';
 
 export const toHex = (b: Uint8Array): string =>
@@ -322,17 +323,41 @@ async function getConvTargets(ctx: DeviceCtx, recipient: string): Promise<Target
     if (!kemPub && ctx.kemPubHex && isThisDevice(wallet, k)) kemPub = fromHex(ctx.kemPubHex);
     return { target: wallet, deviceId: k.device_id, encPub: k.enc_pub, createdAt: k.created_at ?? 0, kemPub };
   };
-  const raw: Target[] = [
-    ...(await Promise.all(recipKeys.keys.map((k) => toTarget(recipient, k)))),
-    ...(await Promise.all(myKeys.keys.map((k) => toTarget(ctx.wallet, k)))),
-  ];
+  // Newest row per (wallet, device) FIRST, at most MAX_ROWS_PER_WALLET per
+  // wallet (newest), and only then the KEM verify — one at a time, yielding:
+  // a node serving thousands of rows must not block the UI with an Ed25519
+  // verify per row (mobile 0.62.0 security audit W1).
+  type Row = (typeof recipKeys.keys)[number];
+  const newest = (rows: readonly Row[]): Row[] => {
+    const byDevice = new Map<string, Row>();
+    for (const k of rows) {
+      const key = (k.device_id ?? '').toLowerCase();
+      const prev = byDevice.get(key);
+      if (!prev || (k.created_at ?? 0) > (prev.created_at ?? 0)) byDevice.set(key, k);
+    }
+    return [...byDevice.values()]
+      .sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0))
+      .slice(0, MAX_ROWS_PER_WALLET);
+  };
+  const out: Target[] = [];
+  let i = 0;
+  for (const [wallet, rows] of [[recipient, recipKeys.keys], [ctx.wallet, myKeys.keys]] as const) {
+    for (const k of newest(rows)) {
+      if (++i % 8 === 0) await new Promise<void>((r) => setTimeout(r, 0));
+      out.push(await toTarget(wallet, k));
+    }
+  }
+  // The same device listed for both (a self-DM) once.
   const byDevice = new Map<string, Target>();
-  for (const t of raw) {
+  for (const t of out) {
     const prev = byDevice.get(targetKey(t));
     if (!prev || t.createdAt > prev.createdAt) byDevice.set(targetKey(t), t);
   }
   return [...byDevice.values()];
 }
+
+/** Device rows per wallet considered for a DM wrap (newest first; nodes keep at most 10 active). */
+const MAX_ROWS_PER_WALLET = 32;
 
 /**
  * Wrap MY `convKey` to each `target` and publish (0x61). Records coverage. 429-resilient.
@@ -983,6 +1008,8 @@ export async function e2eSelfCheck(peer?: string): Promise<Record<string, unknow
     }
   }
 
+  // Channel keys unwrapped recently: 0 = classic, 1 = X-Wing hybrid (prefixes only).
+  report.channelWrapAlgs = channelWrapAlgs();
   // eslint-disable-next-line no-console
   console.info('[e2e] self-check', report);
   return report;
