@@ -27,6 +27,9 @@ import { createSignal } from 'solid-js';
 import {
   OgmaraClient,
   computeChannelScope,
+  keyPredatesPqActivation,
+  pqRequiredAt,
+  pqRotationStaggerMs,
   unwrapKeyForDevice,
   KeyScopeKind,
   DeviceNeedsUpdateError,
@@ -346,6 +349,8 @@ registerWalletSwitchReset(resetCoverState);
 
 export function clearChannelKeyCache(): void {
   keys.clear();
+  for (const t of pqRotationTimers.values()) clearTimeout(t);
+  pqRotationTimers.clear();
   clearChannelWrapAlgs();
   resetCoverState();
 }
@@ -1000,6 +1005,52 @@ function alreadyAt(scopeHex: string, floor: number, nodeHighest: number): boolea
 }
 
 /**
+ * Whether a key with `keyTs` must be rotated away from because it was
+ * established before the post-quantum activation (protocol §8.1.6): only on a
+ * channel that rotates (private-range id or creator pin — public / ReadPublic
+ * channels are never forced), only once the activation has passed on the
+ * CONFIGURED network; no `key_ts` (legacy) counts as pre-activation. Mainnet
+ * (activation 0) never rotates.
+ */
+function predatesPqActivation(channelId: number, hasPin: boolean, keyTs: number | undefined): boolean {
+  if (!rotationAllowed(channelId, hasPin)) return false;
+  const network = clientNetwork();
+  if (!pqRequiredAt(network, Date.now())) return false;
+  return keyPredatesPqActivation(network, keyTs);
+}
+
+/** Pending staggered activation rotations, per channel. */
+const pqRotationTimers = new Map<number, ReturnType<typeof setTimeout>>();
+
+/**
+ * A channel activation rotation triggered by opening the channel or by
+ * background work waits `pqRotationStaggerMs(scope, wallet)` (spreads the
+ * members over 10 min), then re-checks whether someone already rotated; a user
+ * send rotates at once (see `ensureChannelKeyForSend`).
+ */
+function schedulePqRotation(wallet: string, channelId: number, scope: Uint8Array, hint: boolean | undefined): void {
+  if (pqRotationTimers.has(channelId)) return;
+  const delay = pqRotationStaggerMs(scope, wallet);
+  e2elog('channel: key predates the post-quantum activation — rotation scheduled', { channelId, delayMs: delay });
+  pqRotationTimers.set(channelId, setTimeout(() => {
+    pqRotationTimers.delete(channelId);
+    void (async () => {
+      const ctx = await deviceCtx();
+      if (!ctx || ctx.wallet !== wallet) return;
+      const scopeHex = toHex(scope);
+      const best = await bestChannelKey(ctx, channelId, scope, scopeHex, hint);
+      if (!best) return;
+      const ep = best.epoch;
+      const keyTs = best.pair?.keyTs;
+      best.key.fill(0);
+      const hasPin = loadPin(proofStore, ctx.wallet, clientNetwork(), channelId) !== undefined;
+      // Someone else may have rotated meanwhile: only rotate if still needed.
+      if (predatesPqActivation(channelId, hasPin, keyTs)) await rotateChannelKey(channelId, ep + 1);
+    })().catch(() => undefined);
+  }, delay));
+}
+
+/**
  * P2d rotation: establish (or adopt) a fresh epoch ≥ `floor`, wrapped to the
  * CURRENT, VERIFIED members only (a removed member is no longer in the member
  * set). Waits until the epoch is FINAL (~2 min; the chat shows "re-keying…").
@@ -1168,6 +1219,16 @@ export async function coverChannelMembers(
     const held = send ?? keys.latestBounded(scopeHex, (await nodeView(ctx, channelId)).highest);
     assertFresh(fresh);
     if (!held) return; // I don't have the key myself yet
+    // Post-quantum activation rotation, opened / background trigger: staggered,
+    // re-checked after the wait; a pre-activation key is not covered meanwhile.
+    if (held.trusted && held.final) {
+      const hasPin = loadPin(proofStore, ctx.wallet, clientNetwork(), channelId) !== undefined;
+      if (predatesPqActivation(channelId, hasPin, held.pair?.keyTs)) {
+        held.key.fill(0);
+        schedulePqRotation(ctx.wallet, channelId, scope, hint);
+        return;
+      }
+    }
     const entry = { key: held.key, epoch: held.epoch };
     // Only a trusted FINAL key is wrapped to new members (rotations wait for final).
     const wrappable = held.trusted && held.final;
@@ -1302,6 +1363,17 @@ export async function ensureChannelKeyForSend(
   }
   if (!fresh()) return 'waiting';
   if (best && best.epoch >= effFloor) {
+    // Post-quantum activation rotation (protocol §8.1.6, desktop 1.89.0): a
+    // rotating channel never sends under a key established before the
+    // activation (the PQ floor) — it moves to epoch + 1 first, at once (a user
+    // send is never staggered).
+    if (predatesPqActivation(channelId, hasPin, best.pair?.keyTs)) {
+      e2elog('channel send: key predates the post-quantum activation — rotating', { channelId, epoch: best.epoch });
+      const ep = best.epoch;
+      best.key.fill(0);
+      void rotateChannelKey(channelId, ep + 1);
+      return alignWait('rekeying', channelKeyStatus(channelId));
+    }
     void coverChannelMembers(channelId, hint);
     return { convKey: best.key, epoch: best.epoch, signer: ctx.signer! };
   }

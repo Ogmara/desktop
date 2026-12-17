@@ -11,11 +11,13 @@
  */
 import {
   computeConversationId,
+  keyPredatesPqActivation,
   randomConvKey,
   wrapKeyForDevice,
   unwrapKeyForDevice,
   DeviceNeedsUpdateError,
   InvalidKemKeyError,
+  KeyMaxEpochUnsupportedError,
   buildChannelKeyEnvelope,
   buildEncryptedDirectMessage,
   buildEncryptedDmEdit,
@@ -49,6 +51,19 @@ export function fromHex(h: string): Uint8Array {
 
 /** In-memory key cache: `${conversationIdHex}:${epoch}:${author}` → 32-byte key. */
 const convKeys = new Map<string, Uint8Array>();
+/**
+ * Cache keys of MY keys this device may SEND under: one it minted
+ * (`establishMyKey`, marked after the FWW read-back) or its first key adopted
+ * from its own slot while it had none (step 2 of `ensureConvKeyForSend`). Keys
+ * fetched to decrypt, or restored from the vault, stay decrypt-only: own-slot DM
+ * wraps are not author-verified, so a node could plant one (round-5 W1). A
+ * fetch never replaces the bytes of a sendable key.
+ */
+const sendable = new Set<string>();
+/** Highest DM epoch this client accepts or mints. Epochs grow by one per re-key,
+ *  so a value near 2^53 can only come from a hostile node; refusing it turns a
+ *  silently undecryptable conversation into a visible error (round-9 note). */
+const MAX_DM_EPOCH = 2 ** 32;
 /**
  * The `key_ts` of a cached key (same cache key), when known (desktop 1.88.0):
  * set when we establish a key, and from any fetched wrap that carries it. A
@@ -121,12 +136,16 @@ export function importConvKeysFromVault(rec: Record<string, Uint8Array>): number
 }
 
 /** Highest cached epoch of `author`'s key for a conversation, or null. */
-function cachedLatest(convIdHex: string, author: string): { key: Uint8Array; epoch: number } | null {
+function cachedLatest(
+  convIdHex: string, author: string, sendOnly = false,
+): { key: Uint8Array; epoch: number } | null {
   const suffix = `:${author}`;
   let best: { key: Uint8Array; epoch: number } | null = null;
   for (const [k, v] of convKeys) {
+    if (sendOnly && !sendable.has(k)) continue;
     if (k.startsWith(`${convIdHex}:`) && k.endsWith(suffix)) {
       const epoch = Number(k.slice(convIdHex.length + 1, k.length - suffix.length));
+      if (!Number.isSafeInteger(epoch) || epoch <= 0 || epoch > MAX_DM_EPOCH) continue;
       if (!best || epoch > best.epoch) best = { key: v, epoch };
     }
   }
@@ -141,6 +160,7 @@ const establishing = new Map<string, Promise<{ key: Uint8Array; epoch: number }>
 export function clearDmKeyCache(): void {
   for (const v of convKeys.values()) v.fill(0);
   convKeys.clear();
+  sendable.clear();
   convKeyTs.clear();
   convKeyAlg.clear();
   setSkipped({});
@@ -455,8 +475,18 @@ async function establishMyKey(
   conversationId: Uint8Array,
   convIdHex: string,
   recipient: string,
-  epoch = 1,
+  epoch: number,
 ): Promise<{ key: Uint8Array; epoch: number }> {
+  // Never mint over a key this device already holds at that epoch (e.g. a
+  // vault restore landed meanwhile): it would strand that key's history.
+  if (!Number.isSafeInteger(epoch) || epoch <= 0 || epoch > MAX_DM_EPOCH) {
+    throw new Error('DM epoch space exhausted');
+  }
+  const heldAtStart = convKeys.get(cacheKey(convIdHex, epoch, ctx.wallet));
+  if (heldAtStart) {
+    if (sendable.has(cacheKey(convIdHex, epoch, ctx.wallet))) return { key: heldAtStart, epoch };
+    throw new Error('DM epoch already held locally — retry');
+  }
   const targets = await getConvTargets(ctx, recipient);
   e2elog('establish: targets', {
     convIdHex, recipient, epoch,
@@ -484,10 +514,26 @@ async function establishMyKey(
     // A node refusing the wraps as classic is its own error.
     throw new Error(refused > 0 ? 'KEY_WRAP_PQ_REQUIRED' : 'RECIPIENT_NEEDS_UPDATE');
   }
+  // A concurrent send may already have adopted this epoch as a send key — the
+  // winner of the first-write-wins race; ours lost. Keep the held one: caching
+  // ours over it would send under a key nobody else holds (round-6 W1).
+  const heldSend = sendable.has(cacheKey(convIdHex, epoch, ctx.wallet)) ? convKeys.get(cacheKey(convIdHex, epoch, ctx.wallet)) : undefined;
+  if (heldSend) {
+    convKey.fill(0);
+    e2elog('establish: epoch already held as a send key — using it', { convIdHex, epoch });
+    return { key: heldSend, epoch };
+  }
+  if (convKeys.has(cacheKey(convIdHex, epoch, ctx.wallet))) {
+    // Held but not a send key: a restore imported it during the publish (round 9).
+    convKey.fill(0);
+    throw new Error('DM epoch already held locally — retry');
+  }
   cacheConvKey(cacheKey(convIdHex, epoch, ctx.wallet), convKey, ctx.generation);
   if (currentSwitchGeneration() === ctx.generation) convKeyTs.set(cacheKey(convIdHex, epoch, ctx.wallet), keyTs);
   const confirmed = await fetchConvKey(ctx, conversationId, convIdHex, ctx.wallet, epoch);
-  if (typeof confirmed !== 'string' && !bytesEq(confirmed.key, convKey)) {
+  // Sendable only now: a lost FWW race above still adopts the node's key.
+  if (currentSwitchGeneration() === ctx.generation) sendable.add(cacheKey(convIdHex, epoch, ctx.wallet));
+  if (typeof confirmed !== 'string' && confirmed.epoch === epoch && !bytesEq(confirmed.key, convKey)) {
     e2elog('establish: adopted node FWW key (local lost the race)', { convIdHex, epoch });
     return { key: confirmed.key, epoch };
   }
@@ -510,30 +556,43 @@ const MAX_OWN_DEVICES = 16;
  * Highest epoch of MY key held in ANY of my own devices' slots (protocol
  * §8.2.3: "for EACH own device_id … never mints at an epoch any own slot
  * already holds") — not just this device's slot. A slot that can't be read
- * counts as 0.
+ * aborts the mint (fail closed).
  */
-async function latestOwnEpoch(ctx: DeviceCtx, conversationId: Uint8Array, convIdHex: string): Promise<number> {
-  let best = await latestEpochFor(ctx, conversationId, convIdHex, ctx.wallet);
-  let devices: string[] = [];
+async function latestOwnEpoch(ctx: DeviceCtx, convIdHex: string): Promise<number> {
+  let devices: string[];
   try {
     const { keys } = await withRetry(() => getClient().getEncKeys(ctx.wallet), 'fetch own enc keys');
     devices = [...new Set(keys.map((k) => (k.device_id ?? '').toLowerCase()))]
       .filter((d) => /^[0-9a-f]{64}$/.test(d) && d !== ctx.deviceId.toLowerCase())
       .slice(0, MAX_OWN_DEVICES);
-  } catch {
-    return best;
+  } catch (e) {
+    // Fail closed: without the own device list, minting at best+1 could
+    // collide with an epoch another own device already established (two
+    // keys, one epoch). Abort; the caller retries.
+    throw new Error(`own device list unavailable, cannot pick a fresh epoch: ${e instanceof Error ? e.message : String(e)}`);
   }
-  const epochs = await Promise.all(devices.map(async (d) => {
-    try {
-      const r = await getClient().getKeyEnvelope(convIdHex, d, ctx.wallet);
-      const e = r.envelope?.epoch ?? r.epoch;
-      return typeof e === 'number' && Number.isSafeInteger(e) && e > 0 ? e : 0;
-    } catch {
-      return 0;
-    }
-  }));
-  for (const e of epochs) best = Math.max(best, e);
-  return best;
+  // Raw slot reads (THIS device included): the epoch counts whether or not the
+  // key unwraps here. A slot that is truly empty answers `epoch: null` (→ 0);
+  // a failed read throws — counting it as 0 could mint at an epoch that slot
+  // already holds (round-3 W1).
+  const epochs = await Promise.all([ctx.deviceId.toLowerCase(), ...devices].map(async (d) => {
+    const r = await withRetry(() => getClient().getKeyEnvelope(convIdHex, d, ctx.wallet), 'fetch own key slot');
+    const e = r.envelope?.epoch ?? r.epoch;
+    return typeof e === 'number' && Number.isSafeInteger(e) && e > 0 ? e : 0;
+  }).concat(ownMaxOnNode(convIdHex)));
+  return Math.max(0, ...epochs);
+}
+
+/** The node's highest epoch of MY key over ALL my devices, revoked or no longer
+ *  listed ones included (l2-node 0.157.0+). An older node (no endpoint) gives 0,
+ *  so only the slot reads count; any other failure aborts the mint. */
+async function ownMaxOnNode(convIdHex: string): Promise<number> {
+  try {
+    return (await withRetry(() => getClient().getKeyMaxEpoch(convIdHex), 'fetch own key max epoch')) ?? 0;
+  } catch (e) {
+    if (e instanceof KeyMaxEpochUnsupportedError) return 0;
+    throw e;
+  }
 }
 
 /**
@@ -548,15 +607,27 @@ export async function reKeyConversation(
   if (!ctx) return null;
   const conversationId = computeConversationId(ctx.wallet, recipient);
   const convIdHex = toHex(conversationId);
-  const [mine, theirs] = await Promise.all([
-    latestOwnEpoch(ctx, conversationId, convIdHex),
-    latestEpochFor(ctx, conversationId, convIdHex, recipient),
-  ]);
-  const epoch = Math.max(mine, theirs, 0) + 1;
-  lastCoverMs.delete(wrappedSetKey(convIdHex, epoch));
-  const res = await establishMyKey(ctx, conversationId, convIdHex, recipient, epoch);
-  e2elog('reKey: bumped epoch', { convIdHex, from: Math.max(mine, theirs, 0), to: res.epoch });
-  return { epoch: res.epoch };
+  // Never run beside another establish for this conversation (two keys at one
+  // epoch would split across devices): wait until none is in flight, then
+  // register this one in the same map with no await in between (round-10 N2).
+  for (let p = establishing.get(convIdHex); p; p = establishing.get(convIdHex)) await p.catch(() => undefined);
+  const run = (async () => {
+    const [mine, theirs] = await Promise.all([
+      latestOwnEpoch(ctx, convIdHex),
+      latestEpochFor(ctx, conversationId, convIdHex, recipient),
+    ]);
+    const epoch = Math.max(mine, theirs, cachedLatest(convIdHex, ctx.wallet)?.epoch ?? 0, 0) + 1;
+    lastCoverMs.delete(wrappedSetKey(convIdHex, epoch));
+    return establishMyKey(ctx, conversationId, convIdHex, recipient, epoch);
+  })();
+  establishing.set(convIdHex, run);
+  try {
+    const res = await run;
+    e2elog('reKey: bumped epoch', { convIdHex, to: res.epoch });
+    return { epoch: res.epoch };
+  } finally {
+    if (establishing.get(convIdHex) === run) establishing.delete(convIdHex);
+  }
 }
 
 /** Last reconcile time per `${convIdHex}:${epoch}` — throttles the getEncKeys
@@ -619,11 +690,9 @@ export async function coverPeerDevices(recipient: string): Promise<void> {
   if (!ctx) return;
   const conversationId = computeConversationId(ctx.wallet, recipient);
   const convIdHex = toHex(conversationId);
-  let entry = cachedLatest(convIdHex, ctx.wallet);
-  if (!entry) {
-    const fetched = await fetchConvKey(ctx, conversationId, convIdHex, ctx.wallet);
-    if (typeof fetched !== 'string') entry = fetched;
-  }
+  // Send keys only: never wrap a node-served own key this device has not
+  // adopted for sending (round-6 N2) — it covers on its next send instead.
+  const entry = cachedLatest(convIdHex, ctx.wallet, true);
   if (entry) await coverDevices(ctx, conversationId, convIdHex, recipient, entry.key, entry.epoch);
 }
 
@@ -652,6 +721,12 @@ async function fetchConvKey(
   try {
     const env = resp.envelope;
     const ep = resp.epoch ?? env.epoch;
+    // The node must answer with a sane epoch, the one we asked for, and the one
+    // the wrap itself carries (round-6 N1).
+    if (typeof ep !== 'number' || !Number.isSafeInteger(ep) || ep <= 0 || ep > MAX_DM_EPOCH || env.epoch !== ep || (epoch !== undefined && ep !== epoch)) {
+      e2elog('fetchConvKey: epoch mismatch → corrupt', { author, epoch, served: ep });
+      return 'corrupt';
+    }
     // Dispatch on wrap_alg (absent = classic, 1 = X-Wing); never falls back.
     // A hybrid wrap key binds scope, kind, epoch and OUR device id.
     const key = await unwrapForThisDevice(
@@ -665,6 +740,14 @@ async function fetchConvKey(
       },
       { keyScope: conversationId, scopeKind: KeyScopeKind.DM, epoch: env.epoch, deviceId: ctx.deviceId },
     );
+    // Never replace the bytes of a key this device sends under with node-served
+    // ones (round-5 W1): keep ours, the node's copy is not author-verified.
+    const heldSend = sendable.has(cacheKey(convIdHex, ep, author)) ? convKeys.get(cacheKey(convIdHex, ep, author)) : undefined;
+    if (heldSend && !bytesEq(heldSend, key)) {
+      e2elog('fetchConvKey: node served other bytes for a key this device sends under — kept ours', { author, epoch: ep });
+      key.fill(0);
+      return { key: heldSend, epoch: ep };
+    }
     cacheConvKey(cacheKey(convIdHex, ep, author), key, ctx.generation);
     if (currentSwitchGeneration() === ctx.generation) {
       if (validKeyTs(env.key_ts)) convKeyTs.set(cacheKey(convIdHex, ep, author), env.key_ts);
@@ -702,24 +785,42 @@ export async function ensureConvKeyForSend(
   // of it must carry the same key_ts, §8.2.3). One restored from the vault
   // without it is first looked up in our own slot's wrap; if that has none
   // either (a pre-1.88 key), a fresh epoch is established below instead.
+  //
+  // Post-quantum activation (protocol §8.1.6 / §8.2.3, desktop 1.89.0): once
+  // the activation has passed on the configured network, a key whose key_ts
+  // predates it is not used for sending either (the DM PQ floor, re-checked on
+  // every send): the next send moves to a fresh epoch, never staggered.
+  const network = clientNetwork();
   const usableForSend = async (e: { key: Uint8Array; epoch: number }): Promise<boolean> => {
     const ck = cacheKey(convIdHex, e.epoch, ctx.wallet);
-    if (convKeyTs.has(ck)) return true;
-    await fetchConvKey(ctx, conversationId, convIdHex, ctx.wallet, e.epoch);
-    if (convKeyTs.has(ck)) return true;
-    e2elog('send: my key has no key_ts (pre-1.88) — establishing a fresh epoch', { convIdHex, epoch: e.epoch });
-    return false;
+    if (!convKeyTs.has(ck)) await fetchConvKey(ctx, conversationId, convIdHex, ctx.wallet, e.epoch);
+    const keyTs = convKeyTs.get(ck);
+    if (keyTs === undefined) {
+      e2elog('send: my key has no key_ts (pre-1.88) — establishing a fresh epoch', { convIdHex, epoch: e.epoch });
+      return false;
+    }
+    if (pqRequiredAt(network, Date.now()) && keyPredatesPqActivation(network, keyTs)) {
+      e2elog('send: my key predates the post-quantum activation — establishing a fresh epoch', { convIdHex, epoch: e.epoch });
+      return false;
+    }
+    return true;
   };
 
-  const cached = cachedLatest(convIdHex, ctx.wallet);
+  const cached = cachedLatest(convIdHex, ctx.wallet, true);
   if (cached && (await usableForSend(cached))) {
     void coverDevices(ctx, conversationId, convIdHex, recipient, cached.key, cached.epoch);
     if (!ctxStillFresh(ctx)) return null;
     return { convKey: cached.key, epoch: cached.epoch, conversationId, signer: ctx.signer! };
   }
 
-  const fetched = cached ? 'missing' : await fetchConvKey(ctx, conversationId, convIdHex, ctx.wallet);
-  if (typeof fetched !== 'string' && (await usableForSend(fetched))) {
+  // No key this device may send under yet: my latest own slot (e.g. established
+  // on another of my devices). Once this device holds a sendable key it never
+  // adopts a newer one from the node — an unverified own-slot wrap could be
+  // planted by the node; a pre-activation key leads to a fresh epoch instead,
+  // above every own slot (read raw in latestOwnEpoch).
+  const fetched: FetchResult = cached ? 'missing' : await fetchConvKey(ctx, conversationId, convIdHex, ctx.wallet);
+  if (!cached && typeof fetched !== 'string' && (await usableForSend(fetched))) {
+    if (currentSwitchGeneration() === ctx.generation) sendable.add(cacheKey(convIdHex, fetched.epoch, ctx.wallet));
     void coverDevices(ctx, conversationId, convIdHex, recipient, fetched.key, fetched.epoch);
     if (!ctxStillFresh(ctx)) return null;
     return { convKey: fetched.key, epoch: fetched.epoch, conversationId, signer: ctx.signer! };
@@ -731,10 +832,15 @@ export async function ensureConvKeyForSend(
   if (!inflight) {
     const started: Promise<{ key: Uint8Array; epoch: number }> = (async () => {
       const [mine, theirs] = await Promise.all([
-        latestOwnEpoch(ctx, conversationId, convIdHex),
+        latestOwnEpoch(ctx, convIdHex),
         latestEpochFor(ctx, conversationId, convIdHex, recipient),
       ]);
-      const epoch = Math.max(mine, theirs, 0) + 1;
+      // Locally known own epochs too (a slot read may no longer report them).
+      // Every own key this device holds counts, decrypt-only ones too: minting at
+      // a vault-restored epoch would overwrite that key and strand its history
+      // (round-8 W). Counting it only raises the epoch.
+      const local = Math.max(cachedLatest(convIdHex, ctx.wallet)?.epoch ?? 0, typeof fetched === 'string' ? 0 : fetched.epoch);
+      const epoch = Math.max(mine, theirs, local, 0) + 1;
       return establishMyKey(ctx, conversationId, convIdHex, recipient, epoch);
     })().finally(() => {
       // Only clear OUR OWN entry — see the identical guard in channelCrypto.ts.

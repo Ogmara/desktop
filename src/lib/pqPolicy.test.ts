@@ -13,9 +13,11 @@ import {
 test('node state: features read from /health, activation judged for the CONFIGURED network', () => {
   const h = { features: ['pq_kem_v1', 'key_vault_v2'], pq_kem_activation_ms: 0 };
   assert.deepEqual(nodePqStateOf(h, 'mainnet'), { pqKem: true, vaultV2: true, activationMatches: true, reachable: true });
-  // A node claiming mainnet's value while we are configured for testnet (unset) is a mismatch.
+  // A node claiming mainnet's value while we are configured for testnet (2027-01-08) is a mismatch.
   assert.equal(nodePqStateOf(h, 'testnet').activationMatches, false);
-  assert.equal(nodePqStateOf({ features: [] }, 'testnet').activationMatches, true);
+  // Testnet: the node must report the same compiled instant (sdk-js 0.75.0 / l2-node 0.157.0).
+  assert.equal(nodePqStateOf({ features: [], pq_kem_activation_ms: 1_799_366_400_000 }, 'testnet').activationMatches, true);
+  assert.equal(nodePqStateOf({ features: [] }, 'testnet').activationMatches, false, 'a node without the value (pre-0.157) is a mismatch');
   assert.equal(nodePqStateOf({ features: [] }, 'mainnet').activationMatches, false, 'mainnet requires 0 from the node');
   assert.deepEqual(nodePqStateOf(null, 'testnet'), { pqKem: false, vaultV2: false, activationMatches: false, reachable: false });
 });
