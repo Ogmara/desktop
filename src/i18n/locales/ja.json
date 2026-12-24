@@ -115,6 +115,8 @@
   "wallet_delegation": "デバイス委任",
   "wallet_delegate_device": "デバイスに署名を委任",
   "wallet_revoke_device": "委任を取り消す",
+  "wallet_delegate_full_access": "取り消すまで、このデバイスはアカウントに完全にアクセスできます。自分が管理するデバイスのみを登録してください。",
+  "wallet_device_key_invalid": "デバイスキーは64文字の16進数である必要があります",
   "onchain_register": "登録",
   "onchain_create_channel": "オンチェーンでチャンネル作成",
   "onchain_create_channel_desc": "Ogmaraスマートコントラクトでチャンネルを作成（約4.8 KLV）",

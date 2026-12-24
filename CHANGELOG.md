@@ -5,6 +5,34 @@ All notable changes to the Ogmara desktop app will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.89.1] - 2026-12-24
+
+### Fixed
+
+- **On-chain device linking and revoking in the wallet page never worked.** The
+  device key was sent as 32 raw bytes, but the contract stores keys as their
+  64-character hex text and refused the call ("Invalid key length"). Keys are
+  now sent as hex text: lowercase when linking; when revoking, in the spelling
+  the key is linked under on-chain.
+  `updatePublicKey` (not used by any screen) had the same mistake.
+- The wallet page said "Transaction confirmed" as soon as a transaction was
+  sent, even if the contract then refused it. It now waits for the on-chain
+  result and shows the reason if the transaction failed.
+
+### Changed
+
+- The Messages / Channels / Profile checkboxes are gone. Nodes never enforced
+  them: a linked device always had full access. The page now says so in all
+  seven languages, and always requests a full link. l2-node 0.158.0 stops
+  linking devices with limited on-chain delegations.
+
+### Security
+
+- Pinned `parse5` to 8.1.1 through `overrides` (GHSA-wp8c-jm64-5g84, high:
+  denial of service). Build tooling only; the built app is byte-identical.
+  Remove the pin once `babel-plugin-jsx-dom-expressions` requires a patched
+  version.
+
 ## [1.89.0] - 2026-12-16
 
 ### Added

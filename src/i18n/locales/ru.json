@@ -216,6 +216,8 @@
   "wallet_delegation": "Делегирование устройства",
   "wallet_delegate_device": "Делегировать подпись устройству",
   "wallet_revoke_device": "Отозвать делегирование",
+  "wallet_delegate_full_access": "Устройство получит полный доступ к вашему аккаунту, пока вы его не отзовёте. Подключайте только свои устройства.",
+  "wallet_device_key_invalid": "Ключ устройства должен состоять из 64 шестнадцатеричных символов",
   "onchain_register": "Регистрация",
   "onchain_create_channel": "Создать канал в блокчейне",
   "onchain_create_channel_desc": "Создаёт канал в смарт-контракте Ogmara (~4.8 KLV)",

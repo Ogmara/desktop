@@ -22,7 +22,7 @@ import {
 } from '../lib/auth';
 import { vaultHasWallet, vaultExportKey, vaultUnlockWithPin } from '../lib/vault';
 import { verifyPin } from '../lib/appLock';
-import { registerUser, delegateDevice, revokeDevice } from '../lib/klever';
+import { registerUser, delegateDevice, revokeDevice, waitForTxResult } from '../lib/klever';
 import { navigate } from '../lib/router';
 
 export const WalletView: Component = () => {
@@ -41,9 +41,24 @@ export const WalletView: Component = () => {
   const [error, setError] = createSignal('');
   const [txPending, setTxPending] = createSignal(false);
   const [txResult, setTxResult] = createSignal<string | null>(null);
+  // Broadcast is not success: the contract can still refuse the call.
+  const [txConfirmed, setTxConfirmed] = createSignal(false);
+
+  /** Show a broadcast transaction, then its on-chain result: false = none yet; throws if it failed. */
+  const trackTx = async (txHash: string): Promise<boolean> => {
+    setTxConfirmed(false);
+    setTxResult(txHash);
+    try {
+      const confirmed = await waitForTxResult(txHash);
+      setTxConfirmed(confirmed);
+      return confirmed;
+    } catch (e) {
+      setTxResult(null);
+      throw e;
+    }
+  };
   const [showDelegation, setShowDelegation] = createSignal(false);
   const [delegateKeyInput, setDelegateKeyInput] = createSignal('');
-  const [delegatePermissions, setDelegatePermissions] = createSignal(0x07);
   const [revokeKeyInput, setRevokeKeyInput] = createSignal('');
   const [showDisconnectConfirm, setShowDisconnectConfirm] = createSignal(false);
   const [showUnlock, setShowUnlock] = createSignal(false);
@@ -116,6 +131,7 @@ export const WalletView: Component = () => {
     setTxPending(true);
     setTxResult(null);
     try {
+      const registering = walletAddress();
       const signer = getSigner();
       if (!signer) throw new Error('No signer available');
       // Read the fee at CONFIRM time: it is governance-set and may have
@@ -127,8 +143,8 @@ export const WalletView: Component = () => {
         feeAtomic: cost.known ? cost.feeAtomic : undefined,
         viaNode: cost.operatorAddress ?? undefined,
       });
-      setTxResult(txHash);
-      setRegistrationStatus(true);
+      // The account may have been switched while waiting; the status is global.
+      if ((await trackTx(txHash)) && walletAddress() === registering) setRegistrationStatus(true);
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -140,17 +156,14 @@ export const WalletView: Component = () => {
     setError('');
     const key = delegateKeyInput().trim();
     if (!/^[0-9a-fA-F]{64}$/.test(key)) {
-      setError('Device key must be 64 hex characters');
+      setError(t('wallet_device_key_invalid'));
       return;
     }
     setTxPending(true);
+    setTxResult(null);
     try {
-      const txHash = await delegateDevice(
-        key,
-        delegatePermissions(),
-        0,
-      );
-      setTxResult(txHash);
+      const txHash = await delegateDevice(key);
+      await trackTx(txHash);
       setDelegateKeyInput('');
     } catch (e: any) {
       setError(e.message);
@@ -163,13 +176,14 @@ export const WalletView: Component = () => {
     setError('');
     const key = revokeKeyInput().trim();
     if (!/^[0-9a-fA-F]{64}$/.test(key)) {
-      setError('Device key must be 64 hex characters');
+      setError(t('wallet_device_key_invalid'));
       return;
     }
     setTxPending(true);
+    setTxResult(null);
     try {
       const txHash = await revokeDevice(key);
-      setTxResult(txHash);
+      await trackTx(txHash);
       setRevokeKeyInput('');
     } catch (e: any) {
       setError(e.message);
@@ -219,11 +233,11 @@ export const WalletView: Component = () => {
 
       <Show when={txResult()}>
         <div class="wallet-success">
-          {t('onchain_tx_confirmed')}: <code>{txResult()!.slice(0, 16)}...</code>
+          {t(txConfirmed() ? 'onchain_tx_confirmed' : 'onchain_tx_pending')}: <code>{txResult()!.slice(0, 16)}...</code>
         </div>
       </Show>
 
-      <Show when={txPending()}>
+      <Show when={txPending() && !txResult()}>
         <div class="wallet-pending">{t('onchain_tx_pending')}</div>
       </Show>
 
@@ -397,41 +411,7 @@ export const WalletView: Component = () => {
                 value={delegateKeyInput()}
                 onInput={(e) => setDelegateKeyInput(e.currentTarget.value)}
               />
-              <div class="permission-checkboxes">
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={(delegatePermissions() & 0x01) !== 0}
-                    onChange={(e) => {
-                      const p = delegatePermissions();
-                      setDelegatePermissions(e.currentTarget.checked ? p | 0x01 : p & ~0x01);
-                    }}
-                  />
-                  Messages
-                </label>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={(delegatePermissions() & 0x02) !== 0}
-                    onChange={(e) => {
-                      const p = delegatePermissions();
-                      setDelegatePermissions(e.currentTarget.checked ? p | 0x02 : p & ~0x02);
-                    }}
-                  />
-                  Channels
-                </label>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={(delegatePermissions() & 0x04) !== 0}
-                    onChange={(e) => {
-                      const p = delegatePermissions();
-                      setDelegatePermissions(e.currentTarget.checked ? p | 0x04 : p & ~0x04);
-                    }}
-                  />
-                  Profile
-                </label>
-              </div>
+              <p class="wallet-hint">{t('wallet_delegate_full_access')}</p>
               <button
                 class="wallet-btn primary"
                 onClick={handleDelegate}
@@ -540,8 +520,7 @@ export const WalletView: Component = () => {
         .wallet-key { font-size: var(--font-size-sm); word-break: break-all; display: block; }
         .delegation-form { margin-top: var(--spacing-md); padding: var(--spacing-md); background: var(--color-bg-tertiary); border-radius: var(--radius-md); }
         .delegation-form h4 { font-size: var(--font-size-sm); margin-bottom: var(--spacing-sm); }
-        .permission-checkboxes { display: flex; gap: var(--spacing-md); margin-bottom: var(--spacing-sm); font-size: var(--font-size-sm); }
-        .permission-checkboxes label { display: flex; align-items: center; gap: var(--spacing-xs); cursor: pointer; }
+        .wallet-hint { font-size: var(--font-size-sm); margin-bottom: var(--spacing-sm); }
         .wallet-export-timer { font-size: var(--font-size-xs); color: var(--color-text-secondary); font-style: italic; }
         .wallet-disconnect-confirm { margin-top: var(--spacing-md); padding: var(--spacing-md); background: var(--color-bg-tertiary); border: 1px solid var(--color-error); border-radius: var(--radius-md); }
         .wallet-disconnect-warning { font-size: var(--font-size-sm); color: var(--color-text-primary); margin-bottom: var(--spacing-md); line-height: 1.5; font-weight: 500; }

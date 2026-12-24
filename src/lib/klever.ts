@@ -10,6 +10,8 @@
  */
 
 import { vaultGetSigner } from './vault';
+import { publicKeyArg } from './contractKeyArg';
+import { activeKeySpelling, isUnrevokedDelegation, waitForTransaction } from './contractTx';
 import { t } from '../i18n/init';
 import { requireTxConfirmation } from './txConfirm';
 import { stripBidi } from './sanitize';
@@ -734,31 +736,64 @@ export async function sendTip(
 }
 
 /**
- * Delegate a device key for signing on behalf of the user.
- * Cost: ~4.5 KLV.
+ * Delegate signing authority to a device key on-chain: always every
+ * permission and no expiry. A linked device acts with the wallet's full
+ * identity on L2, and nodes (l2-node 0.158.0+) do not link a device whose
+ * delegation is limited, so there is nothing narrower to offer.
  * @param devicePubKeyHex - 64-char hex Ed25519 public key of the device
- * @param permissions - Bitmask: 0x01=messages, 0x02=channels, 0x04=profile
- * @param expiresAt - Unix timestamp (0 = permanent)
  */
-export async function delegateDevice(
-  devicePubKeyHex: string,
-  permissions: number,
-  expiresAt: number,
-): Promise<string> {
+export async function delegateDevice(devicePubKeyHex: string): Promise<string> {
   return invokeContract({
     functionName: 'delegateDevice',
-    args: [devicePubKeyHex, numberToHex(permissions), numberToHex(expiresAt)],
+    args: [publicKeyArg(devicePubKeyHex.toLowerCase()), numberToHex(0x07), numberToHex(0)],
+  });
+}
+
+/** Whether `wallet` has an unrevoked on-chain delegation under exactly this spelling. */
+async function hasUnrevokedDelegation(wallet: string, key: string): Promise<boolean> {
+  const resp = await fetchWithTimeout(`${kleverProvider.node}/vm/query`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      scAddress,
+      funcName: 'getDelegation',
+      args: [addressToPubkeyHex(wallet), publicKeyArg(key)],
+    }),
+  });
+  if (!resp.ok) throw new Error(`vm/query HTTP ${resp.status}`);
+  const body = await resp.json();
+  // "Delegation not found" is a contract error, without return data.
+  return isUnrevokedDelegation(body?.data?.data?.returnData?.[0]);
+}
+
+/**
+ * Revoke a device delegation, under the spelling the key was delegated with
+ * (see `activeKeySpelling`).
+ * @param devicePubKeyHex - 64-char hex Ed25519 public key to revoke
+ */
+export async function revokeDevice(devicePubKeyHex: string): Promise<string> {
+  const activeWallet = () => {
+    const signer = requireSigner();
+    return signer.walletAddress || signer.address;
+  };
+  const wallet = activeWallet();
+  const key = await activeKeySpelling(devicePubKeyHex, (k) => hasUnrevokedDelegation(wallet, k));
+  // The lookup takes a moment; never sign with an account switched to meanwhile.
+  if (activeWallet() !== wallet) throw new Error('The active wallet changed; nothing was sent');
+  return invokeContract({
+    functionName: 'revokeDevice',
+    args: [publicKeyArg(key)],
   });
 }
 
 /**
- * Revoke a device delegation.
- * @param devicePubKeyHex - 64-char hex Ed25519 public key to revoke
+ * Wait for a transaction's on-chain result: `true` = succeeded, `false` = no
+ * result yet after about 40 seconds. Throws with the reason if it failed.
  */
-export async function revokeDevice(devicePubKeyHex: string): Promise<string> {
-  return invokeContract({
-    functionName: 'revokeDevice',
-    args: [devicePubKeyHex],
+export function waitForTxResult(txHash: string): Promise<boolean> {
+  return waitForTransaction(async () => {
+    const resp = await fetchWithTimeout(`${kleverProvider.api}/v1.0/transaction/${txHash}`);
+    return resp.ok ? ((await resp.json())?.data?.transaction ?? null) : null;
   });
 }
 
@@ -769,7 +804,7 @@ export async function revokeDevice(devicePubKeyHex: string): Promise<string> {
 export async function updatePublicKey(newPublicKeyHex: string): Promise<string> {
   return invokeContract({
     functionName: 'updatePublicKey',
-    args: [newPublicKeyHex],
+    args: [publicKeyArg(newPublicKeyHex.toLowerCase())],
   });
 }
 

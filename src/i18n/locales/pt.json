@@ -115,6 +115,8 @@
   "wallet_delegation": "Delegação de dispositivo",
   "wallet_delegate_device": "Delegar assinatura ao dispositivo",
   "wallet_revoke_device": "Revogar delegação",
+  "wallet_delegate_full_access": "O dispositivo terá acesso total à sua conta até que você o revogue. Vincule apenas dispositivos que você controla.",
+  "wallet_device_key_invalid": "A chave do dispositivo deve ter 64 caracteres hexadecimais",
   "onchain_register": "Registro",
   "onchain_create_channel": "Criar canal on-chain",
   "onchain_create_channel_desc": "Cria um canal no contrato Ogmara (~4,8 KLV)",

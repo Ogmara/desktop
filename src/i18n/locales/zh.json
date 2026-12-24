@@ -115,6 +115,8 @@
   "wallet_delegation": "设备委托",
   "wallet_delegate_device": "委托签名给设备",
   "wallet_revoke_device": "撤销委托",
+  "wallet_delegate_full_access": "在您撤销之前，该设备将拥有您账户的完全访问权限。请仅关联您自己控制的设备。",
+  "wallet_device_key_invalid": "设备密钥必须是 64 个十六进制字符",
   "onchain_register": "注册",
   "onchain_create_channel": "链上创建频道",
   "onchain_create_channel_desc": "在Ogmara智能合约中创建频道（约4.8 KLV）",
