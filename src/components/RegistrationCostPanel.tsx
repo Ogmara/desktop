@@ -46,7 +46,7 @@ export function RegistrationCostPanel(props: { onLoaded?: (c: RegistrationCost) 
           </Show>
           <li class="muted">
             <span>{t('verification_fee_network')}</span>
-            <span>~4.4 KLV</span>
+            <span>~11 KLV</span>
           </li>
         </ul>
         <p class="wallet-desc muted">{t('verification_fee_unlocks')}</p>
