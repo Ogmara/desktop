@@ -34,7 +34,7 @@ import {
   stopIdleMonitor,
 } from './lib/appLock';
 import { initAuth, authStatus, walletJustCreated } from './lib/auth';
-import { initWs, wsConnected } from './lib/ws';
+import { initWs, wsConnected, wsIsActive } from './lib/ws';
 import { listen } from '@tauri-apps/api/event';
 import { mobileListOpen, showMobileList, showMobileDetail, isMobileViewport } from './lib/mobile-nav';
 import { isLoading, slowLoading } from './lib/network-activity';
@@ -105,6 +105,13 @@ export const App: Component = () => {
       // Small delay to let the UI settle after wallet creation
       setTimeout(() => setShowPinPrompt(true), 500);
     }
+  });
+
+  // On a fresh install the app unlocks before discovery has found a node, and
+  // `initWs` does nothing without one. Open the socket once a node lands.
+  // `switchNodeSilent` only moves a socket that already exists.
+  createEffect(() => {
+    if (appState() === 'unlocked' && activeNodeUrl() && !wsIsActive()) startWebSocket();
   });
 
   /** Set when the secure store has gone read-only; see the banner below. */

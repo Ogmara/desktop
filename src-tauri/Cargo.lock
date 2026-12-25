@@ -2823,7 +2823,7 @@ dependencies = [
 
 [[package]]
 name = "ogmara-desktop"
-version = "1.89.2"
+version = "1.89.3"
 dependencies = [
  "aes-gcm",
  "dirs",

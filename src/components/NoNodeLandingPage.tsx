@@ -77,18 +77,25 @@ export const NoNodeLandingPage: Component = () => {
   // unmounts this screen — onCleanup then clears the timer.
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let backoff = 5000;
+  let disposed = false;
   onMount(() => {
     const tick = async () => {
       // Skip while boot is still on its first pass, or a manual retry is running.
       if (getLastBootstrapResult() !== null && !retrying()) {
         await bootstrapNodeSelection().catch(() => {});
       }
+      // Finding a node unmounts this screen during the await. Re-arming then
+      // would keep re-selecting nodes behind the running app.
+      if (disposed) return;
       backoff = Math.min(Math.round(backoff * 1.8), 60000);
       retryTimer = setTimeout(tick, backoff);
     };
     retryTimer = setTimeout(tick, backoff);
   });
-  onCleanup(() => { if (retryTimer) clearTimeout(retryTimer); });
+  onCleanup(() => {
+    disposed = true;
+    if (retryTimer) clearTimeout(retryTimer);
+  });
 
   return (
     <div class="nonode-screen">

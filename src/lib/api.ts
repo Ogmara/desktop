@@ -181,9 +181,11 @@ export function switchNodeSilent(nodeUrl: string): void {
     return;
   }
   setSetting('nodeUrl', nodeUrl);
-  setActiveNodeUrl(nodeUrl); // keep the reactive label in sync
   addKnownNode(nodeUrl);
   resetClient();
+  // Only after the reset: on a fresh install this signal mounts the views at
+  // once, and they would fetch through the old client with its empty node URL.
+  setActiveNodeUrl(nodeUrl);
   // RECONNECT (not just close) the WebSocket so push events follow the
   // new node — but ONLY if a socket is already live. At cold boot the
   // connection is owned by App.tsx's `startWebSocket()` (which attaches

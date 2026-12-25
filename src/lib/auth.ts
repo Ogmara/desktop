@@ -127,6 +127,8 @@ export async function connectWithKey(hexKey: string): Promise<string> {
   setSetting('walletSource', 'builtin');
   setSetting('walletAddress', address);
   setAuthStatus('ready');
+  // Replace the anonymous socket, or this wallet gets no live DMs until restart.
+  void import('./ws').then(({ initWs }) => initWs(vaultGetSigner() ?? undefined)).catch(() => {});
   setWalletJustCreated(true);
   checkRegistrationStatus();
   // Publish this wallet's device encryption-key binding (E2E P0, §2.4) so peers
@@ -155,6 +157,8 @@ export async function generateWallet(): Promise<string> {
   setSetting('walletSource', 'builtin');
   setSetting('walletAddress', address);
   setAuthStatus('ready');
+  // Replace the anonymous socket, or this wallet gets no live DMs until restart.
+  void import('./ws').then(({ initWs }) => initWs(vaultGetSigner() ?? undefined)).catch(() => {});
   checkRegistrationStatus();
   // Publish this wallet's device encryption-key binding (E2E P0, §2.4).
   void ensureDeviceEncBinding().catch((e) =>

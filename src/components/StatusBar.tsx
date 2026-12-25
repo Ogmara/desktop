@@ -2,7 +2,7 @@ import { Component, createResource, createSignal, Show } from 'solid-js';
 import { t } from '../i18n/init';
 import { NodeSelector } from './NodeSelector';
 import { AnchorBadge } from './AnchorBadge';
-import { getClient, getCurrentNodeUrl } from '../lib/api';
+import { activeNodeUrl, getClient, getCurrentNodeUrl } from '../lib/api';
 import type { AnchorStatus } from '@ogmara/sdk';
 
 /** Format seconds into a human-readable "X ago" string. */
@@ -22,8 +22,10 @@ function formatAge(seconds: number): string {
 export const StatusBar: Component = () => {
   const [showInfo, setShowInfo] = createSignal(false);
 
-  // Fetch stats from the connected node (for anchor status)
-  const [stats] = createResource(async () => {
+  // Fetch stats from the connected node (for anchor status). Keyed on the node:
+  // on a fresh install this mounts before discovery has found one, and an empty
+  // URL skips the fetch instead of leaving "Loading" up for the whole session.
+  const [stats] = createResource(activeNodeUrl, async () => {
     try {
       return await getClient().networkStats();
     } catch {

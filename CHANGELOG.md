@@ -5,6 +5,27 @@ All notable changes to the Ogmara desktop app will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.89.3] - 2026-12-25
+
+### Fixed
+
+- **The installed app opened to a blank window** (1.89.0 to 1.89.2, every
+  platform). The production build was split into files that import each other,
+  and one ran before the other was ready, so the app stopped before drawing
+  anything. The app code is no longer split by hand.
+- On a fresh install the news feed could show an error right after the first
+  node was found, because the first requests still went out without a node
+  address.
+- First session on a fresh install: the status bar stayed on "Loading", and
+  live updates only started after a restart. The same applied to live direct
+  messages after creating or importing a wallet.
+- After a node was found by an automatic retry, the app kept re-running node
+  selection in the background.
+
+### Changed
+
+- The build now fails if its output files import each other in a circle.
+
 ## [1.89.2] - 2026-12-24
 
 ### Fixed
