@@ -18,8 +18,10 @@ import {
   getLastBootstrapResult,
 } from '../lib/api';
 import type { NodeWithPing } from '@ogmara/sdk';
-import { pingNode, validateNodeUrl } from '@ogmara/sdk';
+import { OgmaraClient, pingNode, validateNodeUrl } from '@ogmara/sdk';
 import { AnchorBadge } from './AnchorBadge';
+import { getSetting } from '../lib/settings';
+import { lastNetwork, readNodeNetworks } from '../lib/nodeNetworks';
 
 export const NodeSelector: Component = () => {
   const [open, setOpen] = createSignal(false);
@@ -52,6 +54,17 @@ export const NodeSelector: Component = () => {
   const [nodes, { refetch }] = createResource(async () => {
     return getAvailableNodes();
   });
+
+  /** Asked only while the list is open; the list shows without waiting for it. */
+  const [networks] = createResource(
+    () => (open() && !nodes.loading ? nodes() : undefined),
+    (list) => readNodeNetworks(
+      list.map((n) => n.url),
+      (url) => new OgmaraClient({ nodeUrl: url, timeout: 5000 }).health(),
+      (url) => lastNetwork(getSetting('kv2Nodes') ?? {}, url.replace(/\/+$/, '').toLowerCase()),
+    ),
+  );
+  const networkOf = (url: string) => networks.latest?.[url];
 
   const handleSelect = (url: string) => {
     switchNode(url); // updates activeNodeUrl via switchNodeSilent, then reloads
@@ -166,8 +179,8 @@ export const NodeSelector: Component = () => {
         // which is why a manually-added node only appeared on the
         // second open attempt.
         const willOpen = !open();
+        if (willOpen) handleRefresh(); // first, so the labels are asked once, for the new list
         setOpen(willOpen);
-        if (willOpen) handleRefresh();
       }}>
         <span class="node-dot" />
         <span class="node-url">{currentUrl().replace(/^https?:\/\//, '')}</span>
@@ -245,7 +258,12 @@ export const NodeSelector: Component = () => {
                       onClick={() => handleSelect(node.url)}
                     >
                       <span class="node-option-left">
-                        <span class="node-option-url">{node.url.replace(/^https?:\/\//, '')}</span>
+                        <span class="node-option-url" title={node.url}>{node.url.replace(/^https?:\/\//, '')}</span>
+                        <Show when={networkOf(node.url)}>
+                          {(n) => (
+                            <span class={`node-network ${n()}`}>{n() === 'mainnet' ? 'Mainnet' : 'Testnet'}</span>
+                          )}
+                        </Show>
                         <Show when={node.anchorStatus && node.anchorStatus.level !== 'none'}>
                           <AnchorBadge level={node.anchorStatus!.level} showLabel={false} />
                         </Show>
@@ -351,6 +369,9 @@ export const NodeSelector: Component = () => {
           color: var(--color-text-secondary);
         }
         .node-refresh:hover { color: var(--color-accent-primary); }
+        @media (min-width: 640px) {
+          .node-dropdown { min-width: 400px; } /* room for address + network label */
+        }
         .node-option-row {
           /* Grid with explicit column tracks: [pin] [url(flex)] [ping] [✕].
              Tracks can't overlap by definition, so the ping label can
@@ -453,6 +474,18 @@ export const NodeSelector: Component = () => {
           flex: 1;
           overflow: hidden;
         }
+        .node-network {
+          flex-shrink: 0;
+          padding: 1px 6px;
+          border-radius: var(--radius-sm);
+          font-size: 10px;
+          font-weight: 700;
+          text-transform: uppercase;
+          letter-spacing: 0.03em;
+          color: #1a1a1a;
+        }
+        .node-network.mainnet { background: var(--color-success); }
+        .node-network.testnet { background: var(--color-warning); }
         .node-option-url {
           color: var(--color-text-primary);
           overflow: hidden;
