@@ -5,6 +5,27 @@ All notable changes to the Ogmara desktop app will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.90.2] - 2026-12-25
+
+### Changed
+
+- **The start chooses the node by latency first.** The app now remembers the nodes that
+  answered before, asks all of them at once and takes the fastest, usually within a tenth
+  of a second. Before, it waited for the full search (registry, node lists), which takes
+  seconds and meanwhile loaded everything from the node used last. The full search now runs
+  after the start.
+
+### Fixed
+
+- **The app could stay on a slow node.** When a fast node did not answer in the busy first
+  seconds of a start, the app kept the slow one for the whole session. It now looks again
+  after every start, and once more when the node is still slow.
+- **A favourite node (★) that misses the start is asked again** about 5 and 35 seconds later, and
+  the app goes back to it. A favourite is never left for a faster node.
+- Clicking into the node address in Settings and leaving it unchanged no longer reloads
+  the app on the node shown there.
+- A node removed from the list is no longer asked at the next start.
+
 ## [1.90.1] - 2026-12-25
 
 ### Fixed

@@ -25,7 +25,7 @@ const PER_ACCOUNT = [
 const INSTALL = [
   'lang', 'theme', 'designStyle', 'colorScheme', 'fontSize', 'compactLayout',
   'notificationSound', 'notificationPreview', 'pushEnabled', 'mediaAutoload',
-  'nodeUrl', 'knownNodes', 'defaultNodeUrl', 'pushGatewayUrl', 'kleverNetwork',
+  'nodeUrl', 'knownNodes', 'fastNodes', 'defaultNodeUrl', 'pushGatewayUrl', 'kleverNetwork',
   // desktop 1.88.0: the network pin and the per-node key_vault_v2 record belong to the install.
   'kleverNetworkPinned', 'kv2Nodes',
   'sidebarCollapsed', 'channelsExpanded', 'defaultLandingView', 'currency',

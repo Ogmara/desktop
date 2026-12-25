@@ -6,6 +6,7 @@ import { initI18n } from './i18n/init';
 import { initTheme } from './lib/theme';
 import { setContractAddress, setKleverNetwork } from './lib/klever';
 import { getClient, bootstrapNodeSelection, getCurrentNodeUrl, scheduleRecheck, resetClient, getClientNodeUrl } from './lib/api';
+import { withLimit } from './lib/nodeLatency';
 import { decideNodeNetwork, networkPinned, pinSavedNetwork, previousNetwork, takeNetworkAdoption } from './lib/clientNetwork';
 import { migrateVaultMarkers } from './lib/vaultMarkers';
 import { getSetting } from './lib/settings';
@@ -143,12 +144,16 @@ function loadNodeConfig(attempt = 0): void {
   });
 }
 
+/** Longest wait for the node choice before the app is shown. */
+const START_WAIT_MS = 300;
+
 // Bootstrap node selection (v1.23.0+ / spec 5 §1.1): land on the
 // pinned default if set and reachable, otherwise pick the lowest-
 // ping candidate (the node used last is kept while none is clearly
 // faster). Runs BEFORE the networkStats fetch so on-chain config comes from the right node.
-const firstStart = !getCurrentNodeUrl();
-bootstrapNodeSelection()
+const returning = !!getCurrentNodeUrl();
+const nodeChosen = bootstrapNodeSelection();
+nodeChosen
   .catch(() => { /* leave nodeUrl as-is */ })
   .finally(() => {
     loadNodeConfig();
@@ -158,7 +163,7 @@ bootstrapNodeSelection()
     import('./lib/media').then(({ refreshMediaCapability }) => {
       refreshMediaCapability();
     }).catch(() => { /* non-critical */ });
-    if (firstStart && getCurrentNodeUrl()) scheduleRecheck();
+    if (getCurrentNodeUrl()) scheduleRecheck();
   });
 
 // Disable native browser context menu globally so only in-app right-click menus appear.
@@ -171,5 +176,10 @@ document.addEventListener('contextmenu', (e) => {
 
 const root = document.getElementById('root');
 if (root) {
-  render(() => <App />, root);
+  // A returning user's views load as soon as they mount: give the remembered nodes a
+  // moment to answer, so they load from the fast one instead of the one used last.
+  const settled = returning
+    ? withLimit(nodeChosen.then(() => undefined), START_WAIT_MS, undefined)
+    : Promise.resolve();
+  void settled.then(() => render(() => <App />, root));
 }

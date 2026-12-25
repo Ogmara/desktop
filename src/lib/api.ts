@@ -7,7 +7,10 @@ import { OgmaraClient, DEFAULT_NODE_URL, discoverAndPingNodes, discoverNodesViaS
 import { getSetting, setSetting } from './settings';
 import { vaultGetSigner } from './vault';
 import { allowNetworkAdoption, clientNetwork, expectedNetwork, networkPinned } from './clientNetwork';
-import { chooseNode, FIRST_PING_TIMEOUT_MS, pingAgain, SEARCH_LIMIT_MS, SOURCE_LIMIT_MS, withLimit } from './nodeLatency';
+import {
+  chooseNode, FIRST_PING_TIMEOUT_MS, type MeasuredNode, pingAgain, QUICK_LIMIT_MS, quickPick, rememberNodes,
+  SEARCH_LIMIT_MS, SLOW_NODE_MS, SOURCE_LIMIT_MS, startCandidates, withLimit,
+} from './nodeLatency';
 import { pingOlderNodes, recentEndpoints } from './registryNodes';
 
 /**
@@ -109,6 +112,8 @@ export function addKnownNode(url: string): void {
 export function removeKnownNode(url: string): void {
   const existing = getKnownNodes();
   setSetting('knownNodes', existing.filter((u) => u !== url));
+  // Removed by the user: the next start must not bring it back.
+  setSetting('fastNodes', getSetting('fastNodes').filter((u) => u !== url));
 }
 
 /**
@@ -238,9 +243,10 @@ export function setDefaultNodeUrl(url: string | null): void {
  *      Reach? → land on it. Unreachable? → fall through with a
  *      `default-unreachable-fallback` reason on the result so the
  *      UI can surface a one-time notice.
- *   2. Otherwise (or after step 1's fallback): ping every candidate
- *      from `getAvailableNodes()`, pick the lowest finite ping, but stay on
- *      the node used last while no other one is clearly faster.
+ *   2. Otherwise (or after step 1's fallback): ask the remembered nodes at
+ *      the same moment and take the first that answers (`rememberedNode`).
+ *      When none does: ping every candidate from `getAvailableNodes()`. The
+ *      node used last is kept while no other one is clearly faster.
  *   3. If no candidate is reachable, leave `nodeUrl` as-is and
  *      return `no-candidates`.
  *
@@ -295,8 +301,8 @@ async function onDiscoveryNetwork(url: string): Promise<boolean> {
  * The node to use now: the fastest one on the configured network, or the current
  * one while no other is clearly faster. Null when none answered.
  */
-async function fastestNode(): Promise<string | null> {
-  const candidates = await getAvailableNodes().catch(() => [] as NodeWithPing[]);
+async function fastestNode(fresh = false): Promise<MeasuredNode | null> {
+  const candidates = await getAvailableNodes(fresh).catch(() => [] as NodeWithPing[]);
   const reachable = candidates.filter((c) => c.ping !== Infinity);
   reachable.sort((a, b) => a.ping - b.ping);
   // Fastest node ON THE CONFIGURED NETWORK (desktop 1.88.0): a node reporting
@@ -308,7 +314,24 @@ async function fastestNode(): Promise<string | null> {
     networkPinned() || c.url === saved ? onConfiguredNetwork(c.url) : onDiscoveryNetwork(c.url)
   )));
   // The node used last is kept unless another one is clearly faster.
-  return chooseNode(probed.filter((_, i) => ok[i]), saved);
+  const good = probed.filter((_, i) => ok[i]);
+  if (good.length > 0) setSetting('fastNodes', rememberNodes(good.map((n) => n.url), getSetting('fastNodes')));
+  const best = chooseNode(good, saved);
+  return good.find((n) => n.url === best) ?? null;
+}
+
+/**
+ * The fastest of the nodes remembered from earlier sessions, without waiting for
+ * the full search. Null on a first start, or when none answers in time.
+ */
+async function rememberedNode(): Promise<string | null> {
+  const saved = getCurrentNodeUrl();
+  const urls = startCandidates(saved, getSetting('fastNodes'), getKnownNodes())
+    .filter((u) => validateNodeUrl(u, { allowPrivateHosts: true }));
+  return quickPick(urls, saved, async (url) => {
+    const h = await new OgmaraClient({ nodeUrl: url, timeout: QUICK_LIMIT_MS }).health();
+    return networkPinned() ? h.network === clientNetwork() : (h.network === undefined || h.network === discoveryNetwork());
+  });
 }
 
 export async function bootstrapNodeSelection(): Promise<BootstrapResult> {
@@ -332,6 +355,7 @@ export async function bootstrapNodeSelection(): Promise<BootstrapResult> {
     /* sessionStorage unavailable — ignore, fall through to normal path */
   }
   if (explicit) {
+    chosenByUser = true;
     if (explicit !== getCurrentNodeUrl()) switchNodeSilent(explicit);
     const result: BootstrapResult = { chosen: explicit, reason: 'default' };
     setLastBootstrapResult(result);
@@ -347,10 +371,14 @@ export async function bootstrapNodeSelection(): Promise<BootstrapResult> {
       setLastBootstrapResult(result);
       return result;
     }
-    // Fall through to best-ping with the default-fallback reason.
+    // Fall through to best-ping with the default-fallback reason; the second look
+    // asks the favourite again.
+    missedFavorite = pinned;
   }
 
-  const best = await fastestNode();
+  // Latency first: the remembered nodes answer in a moment, the full search takes
+  // seconds. It runs afterwards (`scheduleRecheck`) and may find a faster one.
+  const best = (await rememberedNode()) ?? (await fastestNode())?.url;
   if (best) {
     if (best !== getCurrentNodeUrl()) switchNodeSilent(best);
     const result: BootstrapResult = {
@@ -365,32 +393,59 @@ export async function bootstrapNodeSelection(): Promise<BootstrapResult> {
   return result;
 }
 
-/** Wait before {@link recheckNode}: the first loads after a first start come first. */
+/** Wait before {@link recheckNode}: the first loads after a start come first. */
 const RECHECK_AFTER_MS = 5000;
+/** Wait before looking again when the node is still slow or none was measured. */
+const LOOK_AGAIN_MS = 30_000;
 
-/** After a node was found without one saved: {@link recheckNode}, once the network is
- *  pinned (before that any network would be accepted). Gives up after a minute. */
+/**
+ * After every start that chose the node itself: {@link recheckNode}, once the
+ * network is pinned (before that any network would be accepted; gives up after a
+ * minute). Once more later when that found no fast node, because the first
+ * seconds of a start are a bad moment to measure.
+ */
 export function scheduleRecheck(tries = 12): void {
   setTimeout(() => {
-    if (networkPinned()) void recheckNode();
-    else if (tries > 1) scheduleRecheck(tries - 1);
+    if (networkPinned()) {
+      void recheckNode().then((fast) => {
+        if (!fast) setTimeout(() => void recheckNode(), LOOK_AGAIN_MS);
+      });
+    } else if (tries > 1) scheduleRecheck(tries - 1);
   }, RECHECK_AFTER_MS);
 }
 
+/** The node this page load was told to use by the user, not by a measurement. */
+let chosenByUser = false;
+/** The favourite that did not answer at the start, '' when there is none. */
+let missedFavorite = '';
+
 /**
- * Once after a FIRST start: look again and leave the node when another one is
- * clearly faster. The first search measures during the busiest seconds and knows
- * only the registry; the node found meanwhile lists its peers as well.
+ * Look at all nodes again (registry, peers, remembered) and leave the current one
+ * when another is clearly faster. Whether the node in use is now a fast one, or the
+ * user's own choice.
  */
-async function recheckNode(): Promise<void> {
+async function recheckNode(): Promise<boolean> {
   const before = getCurrentNodeUrl();
-  if (!before || getDefaultNodeUrl()) return;
-  const best = await fastestNode().catch(() => null);
-  // Pinned or changed by the user meanwhile: that choice stands.
-  if (!best || best === before || getDefaultNodeUrl() || getCurrentNodeUrl() !== before) return;
-  switchNodeSilent(best);
-  // Uploads depend on the node.
-  import('./media').then((m) => m.refreshMediaCapability()).catch(() => { /* non-critical */ });
+  const favorite = getDefaultNodeUrl();
+  if (!before || chosenByUser) return true;
+  // A favourite is never left for a faster node. One that missed the start is gone
+  // back to; one set since then takes effect at the next start, as always.
+  if (favorite && (favorite === before || favorite !== missedFavorite)) return true;
+  const best = favorite ? await favoriteNode(favorite) : await fastestNode(true).catch(() => null);
+  // Set or changed by the user meanwhile: that choice stands.
+  if (getDefaultNodeUrl() !== favorite || getCurrentNodeUrl() !== before) return true;
+  if (best && best.url !== before) {
+    switchNodeSilent(best.url);
+    // Uploads depend on the node.
+    import('./media').then((m) => m.refreshMediaCapability()).catch(() => { /* non-critical */ });
+  }
+  return best !== null && (!!favorite || best.ping < SLOW_NODE_MS);
+}
+
+/** The favourite, when it answers on our network. */
+async function favoriteNode(url: string): Promise<MeasuredNode | null> {
+  const ping = await pingNode(url, FIRST_PING_TIMEOUT_MS, { allowPrivateHosts: true });
+  return ping !== Infinity && (await onConfiguredNetwork(url)) ? { url, ping } : null;
 }
 
 /** Get the current node URL, or '' if none selected yet (fresh install
@@ -424,10 +479,11 @@ export function getCurrentNodeUrl(): string {
  *    the user added stays in the picker even if neither the current
  *    node nor the SC registry lists it back.
  */
-export function getAvailableNodes(): Promise<NodeWithPing[]> {
+export function getAvailableNodes(fresh = false): Promise<NodeWithPing[]> {
   // The node list and the start selection ask at the same moment: one search does.
+  // `fresh` never joins one: it would repeat what that one measured earlier.
   const key = [discoveryNetwork(), getCurrentNodeUrl(), ...getKnownNodes()].join(' ');
-  if (runningSearch?.key === key) return runningSearch.nodes;
+  if (!fresh && runningSearch?.key === key) return runningSearch.nodes;
   const nodes = withLimit(searchNodes(), SEARCH_LIMIT_MS, []).finally(() => {
     if (runningSearch?.nodes === nodes) runningSearch = null;
   });

@@ -161,5 +161,5 @@ test('node record: no v2 removes it, unknown networks and no-ops change nothing,
 test('boot takes the older rows over before the network can move', async () => {
   const src = await (await import('node:fs/promises')).readFile('src/index.tsx', 'utf8');
   const mig = src.indexOf('migrateVaultMarkers(localStorage');
-  assert.ok(mig > 0 && mig < src.indexOf('\nbootstrapNodeSelection()') && mig < src.indexOf('= decideNodeNetwork('));
+  assert.ok(mig > 0 && mig < src.indexOf('= bootstrapNodeSelection()') && mig < src.indexOf('= decideNodeNetwork('));
 });

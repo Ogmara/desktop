@@ -59,3 +59,59 @@ export function chooseNode(nodes: readonly MeasuredNode[], saved: string): strin
   const last = up.find((n) => n.url === saved);
   return last && last.ping - up[0].ping < MIN_GAIN_MS ? last.url : up[0].url;
 }
+
+/** How long a start waits for the nodes remembered from earlier sessions. */
+export const QUICK_LIMIT_MS = 1500;
+/** A node that needs longer than this is worth another look for a better one. */
+export const SLOW_NODE_MS = 300;
+/** Most nodes remembered, and most asked at once at the start. */
+export const MAX_REMEMBERED = 8;
+const MAX_ASKED = 12;
+
+/** The nodes a start asks first: the saved one, those a search found, those used before. */
+export function startCandidates(saved: string, remembered: readonly string[], used: readonly string[]): string[] {
+  // `used` grows at its end: the latest ones first.
+  return [...new Set([saved, ...remembered, ...[...used].reverse()])].filter(Boolean).slice(0, MAX_ASKED);
+}
+
+/**
+ * The nodes to remember after a search, fastest first. Nodes that did not answer
+ * this time stay behind the new ones: one bad moment must not forget a fast node.
+ */
+export function rememberNodes(found: readonly string[], before: readonly string[]): string[] {
+  return [...new Set([...found, ...before])].slice(0, MAX_REMEMBERED);
+}
+
+/**
+ * The start's first choice, by latency alone: all `urls` are asked at the same
+ * moment, so the first good answer is the fastest node. The full search (registry,
+ * peers) takes seconds and runs later. `saved` is kept when it answers within
+ * {@link MIN_GAIN_MS} of the first. `ask` tells whether the node answers and is on
+ * our network. Null when none does in time.
+ */
+export function quickPick(
+  urls: readonly string[], saved: string, ask: (url: string) => Promise<boolean>, limitMs = QUICK_LIMIT_MS,
+): Promise<string | null> {
+  return new Promise((resolve) => {
+    let first: string | null = null;
+    let open = urls.length;
+    let timer: ReturnType<typeof setTimeout>;
+    const done = (url: string | null): void => { clearTimeout(timer); resolve(url); };
+    timer = setTimeout(() => done(first), limitMs);
+    if (open === 0) return done(null);
+    for (const url of urls) {
+      ask(url).catch(() => false).then((ok) => {
+        open--;
+        if (ok && url === saved) return done(saved);
+        if (ok && first === null) {
+          first = url;
+          if (urls.includes(saved)) {
+            clearTimeout(timer);
+            timer = setTimeout(() => done(first), MIN_GAIN_MS);
+          } else return done(first);
+        }
+        if (open === 0) done(first);
+      });
+    }
+  });
+}

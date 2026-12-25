@@ -152,6 +152,8 @@ export const SettingsView: Component = () => {
   const [theme, setThemeState] = createSignal(getTheme());
   const [lang, setLang] = createSignal(currentLanguage());
   const [nodeUrl, setNodeUrl] = createSignal(getSetting('nodeUrl'));
+  /** What the field showed first: the app may have moved to another node since. */
+  const shownNodeUrl = nodeUrl();
   const [compact, setCompact] = createSignal(getSetting('compactLayout'));
   const [mediaAutoload, setMediaAutoload] = createSignal(getSetting('mediaAutoload') || 'always');
   const [sounds, setSounds] = createSignal(getSetting('notificationSound'));
@@ -526,6 +528,7 @@ export const SettingsView: Component = () => {
             // setSetting and the app kept hitting the old URL until
             // the next launch.
             let url = nodeUrl().trim().replace(/\/$/, '');
+            if (url === shownNodeUrl) return; // not changed by the user
             if (url && !/^https?:\/\//i.test(url)) {
               url = `http://${url}`;
               setNodeUrl(url);

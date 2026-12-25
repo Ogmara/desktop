@@ -76,6 +76,9 @@ export interface Settings {
    * added URLs end up in this array.
    */
   knownNodes: string[];
+  /** The nodes that answered the last searches, fastest first. The next start asks
+   *  them before anything else (nodeLatency.ts). Not shown in the picker. */
+  fastNodes: string[];
   /**
    * User-pinned "always connect here first" node URL (v1.23.0+).
    *
@@ -144,6 +147,7 @@ const defaults: Settings = {
   newsLastReadFollowing: '',
   newsLastViewedAt: 0,
   knownNodes: [],
+  fastNodes: [],
   defaultNodeUrl: '',
   kleverNetwork: 'mainnet',
   kleverNetworkPinned: false,
