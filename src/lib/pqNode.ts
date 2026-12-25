@@ -8,7 +8,7 @@
  * until it answers (fail closed).
  */
 import { pqRequiredAt, verifyEncKeyKem, type DeviceEncKeyRecord } from '@ogmara/sdk';
-import { getClient, getCurrentNodeUrl } from './api';
+import { getClient, getClientNodeUrl } from './api';
 import { clientNetwork } from './clientNetwork';
 import { registerWalletSwitchReset } from './walletScope';
 import { noteNodeVaultV2 } from './keyVaultV2Peers';
@@ -32,13 +32,13 @@ let cached: { url: string; network: string; at: number; state: NodePqState } | n
  * at once (audit W2). A failed read is never cached.
  */
 export async function nodePqState(): Promise<NodePqState> {
-  const url = getCurrentNodeUrl();
+  const url = getClientNodeUrl();
   const network = clientNetwork();
   const now = Date.now();
   if (cached && cached.url === url && cached.network === network && now - cached.at < STATE_TTL_MS) return cached.state;
   const health = await getClient().health().catch(() => null);
   const state = nodePqStateOf(health, network);
-  if (health && getCurrentNodeUrl() === url && clientNetwork() === network) {
+  if (health && getClientNodeUrl() === url && clientNetwork() === network) {
     cached = { url, network, at: now, state };
     // The vault v2 first-mint rule counts nodes that reported `key_vault_v2`.
     if (health.network === clientNetwork()) noteNodeVaultV2(url, health);

@@ -140,6 +140,54 @@ test('D34: a wallet that is not new never mints with n = 0; needs min(2, n) conf
   }
 });
 
+test('a v1 outcome that changes while the peers are asked decides the mint (stale class after a network change)', async () => {
+  for (const [second, n, minted] of [['empty', 0, true], ['other', 0, false]] as const) {
+    const w = world();
+    let answer!: () => void;
+    let asked = 0;
+    const e = engineFor(w, {
+      confirmAbsent: async () => {
+        asked++;
+        if (asked === 1) await new Promise<void>((r) => { answer = r; });
+        return { n, answers: [] };
+      },
+    });
+    e.hooks.afterV1(stamp(w), 'other'); // left over from the attempt before the change
+    await e.hooks.restore();
+    await flush();
+    assert.equal(asked, 1, 'the leftover class started a decision');
+    e.hooks.afterV1(stamp(w), second);
+    answer();
+    await flush();
+    await flush();
+    assert.equal(e.status().kind, minted ? 'held' : 'absent');
+    assert.equal(w.publishRequests, minted ? 1 : 0);
+    assert.equal(asked, 1, 'an unchanged class is not asked about again');
+  }
+});
+
+test('peers could not be asked while the v1 outcome changed: decided once more, not endlessly', async () => {
+  const w = world();
+  let asked = 0;
+  let fail!: (e: Error) => void;
+  const e = engineFor(w, {
+    confirmAbsent: () => {
+      asked++;
+      return asked === 1 ? new Promise((_, no) => { fail = no; }) : Promise.reject(new Error('still down'));
+    },
+  });
+  e.hooks.afterV1(stamp(w), 'other');
+  await e.hooks.restore();
+  await flush();
+  e.hooks.afterV1(stamp(w), 'empty');
+  fail(new Error('down'));
+  await flush();
+  await flush();
+  assert.equal(asked, 2);
+  assert.equal(e.status().kind, 'absent');
+  assert.equal(w.publishRequests, 0);
+});
+
 test('a peer serving our v2 vault is adopted (no mint), and the current node gets a copy', async () => {
   const w = world();
   const e = engineFor(w);
@@ -294,6 +342,26 @@ test('restore with recovery code from unreadable: opens, refreshes OUR SIG slot,
   const o = openKeyVaultV2(w.node!, { sig: { kek: w.sigKek, walletPubkey: w.walletPubkey } });
   assert.equal(o.status, 'opened', 'the refreshed SIG slot opens with the current wallet signature');
   if (o.status === 'opened') assert.equal(o.header.slots.filter((s) => s.kind === 1).length, 1, 'our SIG slot replaced, not duplicated');
+});
+
+test('restore with recovery code: other nodes that can\'t be asked are a failure, not "no backup"', async () => {
+  const w = world();
+  const e = engineFor(w, { confirmAbsent: async () => { throw new Error('storage'); } });
+  await e.hooks.restore();
+  assert.equal(await e.restoreWithRecoveryCode(rnd(20)), 'failed');
+  const none = engineFor(world());
+  await none.hooks.restore();
+  assert.equal(await none.restoreWithRecoveryCode(rnd(20)), 'not_allowed');
+  for (const [n, kinds, want] of [
+    [1, ['deny'], 'failed'], [2, ['confirm', 'deny'], 'failed'], [2, ['confirm'], 'failed'], [2, ['confirm', 'confirm'], 'not_allowed'],
+  ] as const) {
+    const x = world();
+    x.seen = true; // never minted here
+    x.peers = { n, answers: kinds.map((kind) => ({ kind })) };
+    const en = engineFor(x);
+    await en.hooks.restore();
+    assert.equal(await en.restoreWithRecoveryCode(rnd(20)), want, `${n} ${kinds}`);
+  }
 });
 
 test('Replace from unreadable mints a NEW VRK; an older recovery code stops working', async () => {

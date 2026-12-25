@@ -5,14 +5,15 @@ import { App } from './App';
 import { initI18n } from './i18n/init';
 import { initTheme } from './lib/theme';
 import { setContractAddress, setKleverNetwork } from './lib/klever';
-import { getClient, bootstrapNodeSelection, resetClient, getCurrentNodeUrl } from './lib/api';
-import { decideNodeNetwork, takeNetworkAdoption } from './lib/clientNetwork';
+import { getClient, bootstrapNodeSelection, resetClient, getClientNodeUrl } from './lib/api';
+import { decideNodeNetwork, networkPinned, pinSavedNetwork, previousNetwork, takeNetworkAdoption } from './lib/clientNetwork';
+import { migrateVaultMarkers } from './lib/vaultMarkers';
 import { getSetting } from './lib/settings';
 import { installNetworkActivityTracker } from './lib/network-activity';
 import { isNoRedirect } from './lib/epochPeers';
 // Side-effect import: registers the E2E key-recovery vault (P3) backup/restore hooks
 // into the DM + channel key caches.
-import './lib/keyVault';
+import { onVaultNetworkPinned } from './lib/keyVault';
 import './styles/global.css';
 import './styles/design-styles.css';
 import './styles/chat-view.css';
@@ -94,6 +95,54 @@ if (getSetting('compactLayout')) {
 // App.tsx calls initAuth() after runVaultMigrations(), then the WS
 // connection is properly started with the signer if available.
 
+// Key-vault markers became per network: take over the older rows while the
+// saved network is still the one they were written on, i.e. BEFORE the boot
+// below can move it (a node switch reloads into this very code).
+migrateVaultMarkers(localStorage, previousNetwork());
+
+/** The network was just pinned. */
+function applyNetworkPin(): void {
+  // Re-create the API client (and socket) so they carry `expectedNetwork`.
+  resetClient();
+  void Promise.all([import('./lib/ws'), import('./lib/vault')]).then(([w, v]) => {
+    if (w.wsIsActive()) w.initWs(v.vaultGetSigner() ?? undefined);
+  }).catch(() => undefined);
+  onVaultNetworkPinned();
+}
+
+/** Wait before asking the node again for its config, while that failed. */
+const NODE_CONFIG_RETRY_MS = [5_000, 15_000, 60_000];
+
+/**
+ * Fetch the node config for on-chain operations (contract address + network),
+ * and pin the network. Repeated until it worked: before the first pin no key
+ * backup runs, so one failed call must not decide the whole session.
+ */
+function loadNodeConfig(attempt = 0): void {
+  const again = () => {
+    setTimeout(() => loadNodeConfig(attempt + 1), NODE_CONFIG_RETRY_MS[Math.min(attempt, NODE_CONFIG_RETRY_MS.length - 1)]);
+  };
+  const client = getClient();
+  const url = getClientNodeUrl();
+  client.networkStats().then((stats: any) => {
+    // The client was replaced meanwhile: this answer is not from our node.
+    if (getClient() !== client) return loadNodeConfig(attempt);
+    if (stats?.contract_address) setContractAddress(stats.contract_address);
+    // The CONFIGURED network is pinned (desktop 1.88.0): a node's value is
+    // adopted only on the first boot or right after the user picked this node.
+    // The user's choice is only used up by an answer that names a network.
+    const named = stats?.network === 'mainnet' || stats?.network === 'testnet';
+    const d = decideNodeNetwork(stats?.network, named && takeNetworkAdoption(url));
+    if (d.mismatch) console.warn('[network] the node reports another network than the configured one — it is not used for signing');
+    setKleverNetwork(d.network);
+    if (d.pinChanged) applyNetworkPin();
+    if (!networkPinned()) again(); // the node named no usable network
+  }).catch(() => {
+    if (pinSavedNetwork()) applyNetworkPin();
+    again();
+  });
+}
+
 // Bootstrap node selection (v1.23.0+ / spec 5 §1.1): land on the
 // pinned default if set and reachable, otherwise pick the lowest-
 // ping candidate. Runs BEFORE the networkStats fetch so on-chain
@@ -101,22 +150,7 @@ if (getSetting('compactLayout')) {
 bootstrapNodeSelection()
   .catch(() => { /* leave nodeUrl as-is */ })
   .finally(() => {
-    // Fetch node config for on-chain operations (contract address + network)
-    getClient().networkStats().then((stats: any) => {
-      if (stats?.contract_address) setContractAddress(stats.contract_address);
-      // The CONFIGURED network is pinned (desktop 1.88.0): a node's value is
-      // adopted only on the first boot or right after the user picked this node.
-      const d = decideNodeNetwork(stats?.network, takeNetworkAdoption(getCurrentNodeUrl()));
-      if (d.mismatch) console.warn('[network] the node reports another network than the configured one — it is not used for signing');
-      setKleverNetwork(d.network);
-      if (d.pinChanged) {
-        // Re-create the API client (and socket) so they carry `expectedNetwork`.
-        resetClient();
-        void Promise.all([import('./lib/ws'), import('./lib/vault')]).then(([w, v]) => {
-          if (w.wsIsActive()) w.initWs(v.vaultGetSigner() ?? undefined);
-        }).catch(() => undefined);
-      }
-    }).catch(() => { /* node may be unreachable at startup */ });
+    loadNodeConfig();
     // Probe whether this node can host media (IPFS up). Gates the
     // attach button + image placeholders. Fire-and-forget — the signal
     // defaults to "available" until this resolves with an explicit false.

@@ -18,9 +18,7 @@ import assert from 'node:assert/strict';
 const PER_ACCOUNT = [
   'pinnedChannels', 'mutedChannels', 'mutedUsers', 'lastChannel',
   'newsLastReadGlobal', 'newsLastReadFollowing', 'newsLastViewedAt',
-  'deviceRegistered', 'encKeyBound', 'deviceId', 'keyVaultSeen',
-  // desktop 1.88.0: vault v2 markers belong to the account.
-  'keyVaultV2Seen', 'keyVaultV2RecoverySlot', 'keyVaultV2Nudge',
+  'deviceRegistered', 'encKeyBound', 'deviceId',
 ];
 
 /** Keys that belong to the install and MUST stay global. */

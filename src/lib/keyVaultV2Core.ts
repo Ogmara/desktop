@@ -455,14 +455,18 @@ export function createV2Engine(deps: V2Deps): V2Engine {
 
   /** The D34 first-mint decision for a v2 404 with no marker. */
   async function decideMint(stamp: AccountStamp): Promise<void> {
-    if (minting) return;
+    if (minting) return; // the running decision looks at this account's v1 outcome again when it ends (clearSession resets the flag)
     minting = true;
+    let used: V1RestoreClass | null = null;
     try {
       const stale = () => !stampStillCurrent(deps, stamp) || current().k !== 'absent';
-      const cls = v1Class(stamp);
-      if (!cls) return;
+      used = v1Class(stamp);
+      if (!used) return;
       const { n, answers } = await deps.confirmAbsent();
       if (stale()) return;
+      // The peers may take seconds: v1 can have finished meanwhile, and the
+      // class above may be left over from an attempt before a network change.
+      const cls = (used = v1Class(stamp) ?? used);
       // A peer that serves a v2 vault: adopt it (or block on it), never mint.
       const served = answers.flatMap((a) => (a.kind === 'vault' ? [a.vault] : []));
       if (served.length > 0) {
@@ -483,6 +487,7 @@ export function createV2Engine(deps: V2Deps): V2Engine {
       deps.log('keyvault v2: first-mint decision failed (retried next session)', { err: (e as Error)?.message });
     } finally {
       minting = false;
+      if (stampStillCurrent(deps, stamp) && current().k === 'absent' && v1Class(stamp) !== used) void decideMint(stamp);
     }
   }
 
@@ -743,16 +748,22 @@ export function createV2Engine(deps: V2Deps): V2Engine {
       if (r.status === 'found') {
         candidates = [r.vault];
       } else {
-        let answers: PeerAnswer[] = [];
+        let n: number;
+        let answers: PeerAnswer[];
         try {
-          ({ answers } = await deps.confirmAbsent());
+          ({ n, answers } = await deps.confirmAbsent());
         } catch {
-          /* none */
+          // The other nodes could not be asked: that is not "no backup exists".
+          return stampStillCurrent(deps, stamp) ? 'failed' : 'stale';
         }
         if (!stampStillCurrent(deps, stamp)) return 'stale';
         candidates = answers.flatMap((a) => (a.kind === 'vault' ? [a.vault] : []));
         fromPeer = true;
-        if (candidates.length === 0) return 'not_allowed';
+        if (candidates.length === 0) {
+          // "No backup" only when every node that counts said so: one that is
+          // offline or was not asked may hold it.
+          return answers.filter((a) => a.kind === 'confirm').length >= n ? 'not_allowed' : 'failed';
+        }
       }
       const c = classifyCopies(candidates, { recoveryCode: codeBytes });
       if (!stampStillCurrent(deps, stamp)) {

@@ -5,6 +5,37 @@ All notable changes to the Ogmara desktop app will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.89.4] - 2026-12-25
+
+### Fixed
+
+- **After moving from testnet to mainnet (or back), "Message-key backup paused"
+  stayed on screen and Retry did not help.** The app remembered per wallet that a
+  key backup exists, but not on which network, so it took a new network's empty
+  answer for a lost backup. It now remembers this per wallet and network, for both
+  backup formats, for the recovery code and for the reminder to create one.
+  Existing records stay valid for testnet, and for mainnet if the app was used
+  there before the update.
+  **If you already moved to mainnet with an older version,** the message can stay after
+  the update: the app cannot tell whether a mainnet backup once existed. If you
+  never had a backup on mainnet, choose "Replace" once to end it.
+- The check on other nodes before a first v2 backup is created also counted known
+  nodes of the other network. They could never confirm, so the backup was not
+  created automatically.
+- That check now goes through the list of known nodes until it has found enough on
+  the right network, instead of only looking at the first few. A node it did not
+  get to counts as "may have a backup", so no new one is created over it.
+- A node known under two addresses could confirm twice that no backup exists, even
+  the connected node itself. Each node now counts once, and one that refuses to
+  answer counts as "may have a backup". The `http` address of the connected `https` node
+  is not treated as another node.
+- "Restore with recovery code" said that no backup exists when other nodes
+  that may have one could not be asked. It now reports a failure.
+- If the first request to the node failed, the network stayed unknown for the whole
+  session. It is now asked again until it answers.
+- With the app open twice (two windows), choosing a node on another network in
+  one no longer changes the network the other one works with.
+
 ## [1.89.3] - 2026-12-25
 
 ### Fixed

@@ -54,7 +54,11 @@ import {
 import type { PruneLevel, PrunePlan } from './channelKeyStore';
 import { e2elog } from './e2eDebug';
 import { currentSwitchGeneration, getWalletScope } from './walletScope';
-import { getSetting, setSetting } from './settings';
+import { knownNetwork } from './clientNetwork';
+import { createVaultNetworkGate } from './vaultNetworkGate';
+import {
+  MARKER_SEEN, MARKER_V2_NUDGE, MARKER_V2_RECOVERY, MARKER_V2_SEEN, readMarker, readSeen, writeMarker, writeSeen,
+} from './vaultMarkers';
 import {
   createBackupKeyCache,
   createVaultController,
@@ -134,24 +138,53 @@ function snapshotRefusal(e: unknown): PauseReason | 'stale' {
 const isEmptyKeyring = (kr: VaultKeyring): boolean =>
   Object.keys(kr.conv).length === 0 && Object.keys(kr.chan).length === 0;
 
-/** `keyVaultSeen` holds the wallet address itself, read only while per-account
- *  storage points at that wallet (null = can't tell now). */
+/**
+ * The vault markers belong to one wallet on one network (vaultMarkers.ts).
+ * Read only while per-wallet storage points at `wallet`; null = can't tell now.
+ */
 function seenMarker(wallet: string): boolean | null {
   if (getWalletScope() !== wallet) return null;
-  return getSetting('keyVaultSeen') === wallet;
+  return readSeen(localStorage, MARKER_SEEN, knownNetwork(), wallet);
 }
 
-/** Set the marker — only while per-account storage points at `wallet`, so it
- *  can never land in another account's namespace. */
+/** Set the marker, only while per-wallet storage points at `wallet`. */
 function markSeen(wallet: string): void {
   if (getWalletScope() !== wallet) return;
-  if (getSetting('keyVaultSeen') !== wallet) setSetting('keyVaultSeen', wallet);
+  const net = knownNetwork();
+  if (net) writeSeen(localStorage, MARKER_SEEN, net, wallet);
 }
 
-/** `keyVaultV2Seen` holds the wallet address itself, read only while per-account storage points at it. */
 function v2SeenMarker(wallet: string): boolean | null {
   if (getWalletScope() !== wallet) return null;
-  return getSetting('keyVaultV2Seen') === wallet;
+  return readSeen(localStorage, MARKER_V2_SEEN, knownNetwork(), wallet);
+}
+
+/** The nudge row of the active wallet on this network ('' = never migrated here, or can't tell). */
+function readNudge(wallet: string): string {
+  const net = knownNetwork();
+  return net && getWalletScope() === wallet ? readMarker(localStorage, MARKER_V2_NUDGE, net, wallet) : '';
+}
+function writeNudge(wallet: string, value: 'pending' | 'done'): void {
+  const net = knownNetwork();
+  if (net && getWalletScope() === wallet) writeMarker(localStorage, MARKER_V2_NUDGE, net, wallet, value);
+}
+
+const gate = createVaultNetworkGate({
+  network: knownNetwork,
+  retry: () => {
+    const k = v2.status().kind;
+    if (k === 'blocked' || k === 'unsupported') v2.retry();
+    ensureKeyVaultRestored();
+  },
+  defer: (fn) => void setTimeout(fn, 0),
+});
+
+/** Records the marker of a publish that was accepted on a network the page has since left, for the account that sent it. */
+function seenOn(base: typeof MARKER_SEEN | typeof MARKER_V2_SEEN): (network: 'mainnet' | 'testnet') => void {
+  const wallet = walletAddress();
+  return (network) => {
+    if (wallet && getWalletScope() === wallet) writeSeen(localStorage, base, network, wallet);
+  };
 }
 
 /** Bumped on every v2 state change, so `keyVaultV2Status()` is reactive. */
@@ -165,8 +198,11 @@ const v2 = createV2Engine({
   log: e2elog,
   // An unreachable `/health` is "ask again later", never "unsupported".
   supported: async () => {
-    const st = await nodePqState();
-    if (!st.reachable) throw new Error('node /health unavailable');
+    const st = await gate.run(nodePqState);
+    if (!st.reachable) {
+      gate.noteFailure();
+      throw new Error('node /health unavailable');
+    }
     return st.vaultV2;
   },
   ensureKeys: async () => {
@@ -176,11 +212,11 @@ const v2 = createV2Engine({
     return { wallet: w, sigKek: owned.v2Kek, walletPubkey: addressToPubkey(w) };
   },
   fetch: async () => {
-    const r = await getClient().getKeyVaultV2();
+    const r = await gate.run(() => getClient().getKeyVaultV2());
     return r.status === 'found' ? r : { status: 'not_found' };
   },
   publish: async (data) => {
-    await getClient().syncKeyVaultV2(data);
+    await gate.run(() => getClient().syncKeyVaultV2(data), seenOn(MARKER_V2_SEEN));
     e2elog('keyvault v2: published', { bytes: data.encrypted_vault.length });
   },
   // The engine re-checks the account before every import; stamp it now.
@@ -191,11 +227,16 @@ const v2 = createV2Engine({
   snapshot: () => twoStep.snapshot(currentSwitchGeneration()),
   seenMarker: v2SeenMarker,
   markSeen: (wallet) => {
-    if (getWalletScope() === wallet && getSetting('keyVaultV2Seen') !== wallet) setSetting('keyVaultV2Seen', wallet);
+    const net = knownNetwork();
+    if (net && getWalletScope() === wallet) writeSeen(localStorage, MARKER_V2_SEEN, net, wallet);
   },
-  recoveryMarker: (wallet) => (getWalletScope() === wallet ? getSetting('keyVaultV2RecoverySlot') || null : null),
+  recoveryMarker: (wallet) => {
+    const net = knownNetwork();
+    return net && getWalletScope() === wallet ? readMarker(localStorage, MARKER_V2_RECOVERY, net, wallet) || null : null;
+  },
   setRecoveryMarker: (wallet, idHex) => {
-    if (getWalletScope() === wallet) setSetting('keyVaultV2RecoverySlot', idHex ?? '');
+    const net = knownNetwork();
+    if (net && getWalletScope() === wallet) writeMarker(localStorage, MARKER_V2_RECOVERY, net, wallet, idHex ?? '');
   },
   onRecoveryCodeInvalid: (wallet) => {
     codeInvalidFor = { wallet, generation: currentSwitchGeneration() };
@@ -204,8 +245,8 @@ const v2 = createV2Engine({
   confirmAbsent: confirmV2AbsentOnPeers,
   requestPublish: () => controller.scheduleBackup(),
   onMigrated: (wallet) => {
-    if (getWalletScope() === wallet && getSetting('keyVaultV2Nudge') === '') {
-      setSetting('keyVaultV2Nudge', 'pending');
+    if (getWalletScope() === wallet && readNudge(wallet) === '') {
+      writeNudge(wallet, 'pending');
       setV2Tick((n) => n + 1);
     }
   },
@@ -225,7 +266,7 @@ const controller = createVaultController({
   generation: currentSwitchGeneration,
   ensureBackupKey: () => backupKeys.ensure(walletAddress()),
   log: e2elog,
-  fetchVault: () => getClient().getKeyVault(), // null only on a true 404
+  fetchVault: () => gate.run(() => getClient().getKeyVault()), // null only on a true 404
   open: openKeyVault,
   importKeys: (keyring, generation) => ({
     conv: importConvKeysFromVault(keyring.conv),
@@ -240,7 +281,7 @@ const controller = createVaultController({
   isEmpty: isEmptyKeyring,
   seal: sealKeyVault,
   publish: async (sealed) => {
-    await getClient().syncKeyVault(sealed);
+    await gate.run(() => getClient().syncKeyVault(sealed), seenOn(MARKER_SEEN));
     e2elog('keyvault: backup published', { bytes: sealed.encrypted_vault.length });
   },
   setTimer: (fn, ms) => setTimeout(fn, ms),
@@ -282,6 +323,7 @@ function refreshIssue(): void {
  *  Cancels any pending backup / backoff retry so a debounced publish can't fire under
  *  a NEW wallet, and abandons any in-flight backup-key derivation and restore. */
 export function clearKeyVaultSession(): void {
+  gate.clear();
   backupKeys.clear();
   controller.clearSession();
   v2.clearSession();
@@ -409,14 +451,16 @@ export async function replaceKeyVaultV2(forWallet: string, forGeneration: number
 /** Whether to show the one-time recovery-code nudge (after the first v1 → v2 migration). Reactive. */
 export function keyVaultRecoveryNudge(): boolean {
   v2Tick();
-  if (!walletAddress() || getSetting('keyVaultV2Nudge') !== 'pending') return false;
+  const w = walletAddress();
+  if (!w || readNudge(w) !== 'pending') return false;
   const s = v2.status();
   return s.kind === 'held' && !s.hasRecoverySlot;
 }
 
 /** Dismiss the nudge for good (also when the user follows it). */
 export function dismissKeyVaultRecoveryNudge(): void {
-  if (walletAddress()) setSetting('keyVaultV2Nudge', 'done');
+  const w = walletAddress();
+  if (w) writeNudge(w, 'done');
   setV2Tick((n) => n + 1);
 }
 
@@ -433,6 +477,9 @@ export function ensureKeyVaultRestored(): void {
   // failed earlier this session): retry v2 alone.
   if (v2.status().kind === 'idle') void v2.hooks.restore();
 }
+
+/** The configured network was just pinned (index.tsx): retry what failed or had to wait before. */
+export const onVaultNetworkPinned = (): void => gate.onPinned();
 
 // Register into the crypto caches at module load (imported for side effects).
 setKeyringChangeListener(() => controller.scheduleBackup());

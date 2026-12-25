@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import type { KeyCommitmentInfo } from '@ogmara/sdk';
 import {
   peerErrorKind, queryPeerCommitments, isPrivateHostLiteral, normalizePeerUrl, selectPeerCandidates,
-  probePeers, markNoRedirect, isNoRedirect, MAX_PEER_CANDIDATES,
+  dropHomeHttpTwin, probePeers, markNoRedirect, isNoRedirect, MAX_PEER_CANDIDATES,
 } from './epochPeers.ts';
 
 const http = (s: number) => new Error(`API error (${s}): x`);
@@ -62,6 +62,12 @@ test('candidates: known nodes first, then the registry; home excluded; deduped; 
   assert.deepEqual(c.slice(0, 3), ['http://192.168.1.5:41721', 'https://a.example.org', 'https://r0.example.org']);
   assert.equal(c.length, MAX_PEER_CANDIDATES);
   assert.ok(!c.includes('https://home.example.org') && !c.includes('https://10.0.0.1'));
+});
+
+test('only the http form of the current https node is dropped, on the default port', () => {
+  const p = ['http://home.example.org', 'http://a.example.org', 'https://a.example.org', 'http://home.example.org:41721'];
+  assert.deepEqual(dropHomeHttpTwin(p, 'https://HOME.example.org/'), p.slice(1), 'http://a stays: its https entry may be dead');
+  for (const home of ['http://home.example.org', 'https://home.example.org:8443', '']) assert.deepEqual(dropHomeHttpTwin(p, home), p);
 });
 
 test('probe: only same-network nodes with key_commitment_v1; dead ones dropped; max 3', async () => {

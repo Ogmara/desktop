@@ -105,18 +105,33 @@ export const MAX_PEERS = 3;
 
 /**
  * Candidate peers: the user's known nodes first (user-configured), then the
- * on-chain registry; never the home node, deduplicated, capped.
+ * on-chain registry; never the home node, deduplicated, capped (`max`).
  */
-export function selectPeerCandidates(args: { known: readonly string[]; registry: readonly string[]; home: string }): string[] {
+export function selectPeerCandidates(args: { known: readonly string[]; registry: readonly string[]; home: string; max?: number }): string[] {
+  const max = args.max ?? MAX_PEER_CANDIDATES;
   const home = normalizePeerUrl(args.home, true);
   const out: string[] = [];
   const add = (raw: string, user: boolean) => {
     const n = normalizePeerUrl(raw, user);
-    if (n && n !== home && !out.includes(n) && out.length < MAX_PEER_CANDIDATES) out.push(n);
+    if (n && n !== home && !out.includes(n) && out.length < max) out.push(n);
   };
   for (const k of args.known) add(k, true);
   for (const r of args.registry) add(r, false);
   return out;
+}
+
+/**
+ * Without the `http://host` form of `home` = `https://host` (both on the
+ * default port): typing a host without a scheme stores the `http` form, which
+ * usually only redirects. Redirects are off for peers, so it could never
+ * answer and would keep counting as a node of its own. Only for the current
+ * node, which is known to work: next to any other https entry the http one may
+ * be the one that answers.
+ */
+export function dropHomeHttpTwin(peers: readonly string[], home: string): string[] {
+  const h = normalizePeerUrl(home, true);
+  if (!h?.startsWith('https://') || /:\d+$/.test(h)) return [...peers];
+  return peers.filter((u) => u !== `http://${h.slice(8)}`);
 }
 
 /**

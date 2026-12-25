@@ -40,6 +40,8 @@ function discoveryNetwork(): 'mainnet' | 'testnet' {
 const SC_MAX_ANCHOR_AGE_SECS = 7 * 24 * 60 * 60;
 
 let client: OgmaraClient | null = null;
+/** The node URL setting `client` was created with. */
+let clientUrl = '';
 
 /**
  * Get or create the shared API client.
@@ -58,6 +60,7 @@ let client: OgmaraClient | null = null;
  */
 export function getClient(): OgmaraClient {
   if (!client) {
+    clientUrl = getCurrentNodeUrl();
     // No hardcoded default node anymore — the seed comes from on-chain SC
     // discovery via `bootstrapNodeSelection()`, which sets `nodeUrl` before
     // any data fetch. An empty URL here just means "no node selected yet";
@@ -71,6 +74,14 @@ export function getClient(): OgmaraClient {
     if (signer) client.withSigner(signer);
   }
   return client;
+}
+
+/**
+ * The node the shared client really talks to. The `nodeUrl` setting can
+ * already name another one: changed in Settings, or by another tab.
+ */
+export function getClientNodeUrl(): string {
+  return client ? clientUrl : getCurrentNodeUrl();
 }
 
 /** Reset the client (e.g., when node URL changes). */

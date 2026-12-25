@@ -8,11 +8,30 @@
  * The post-quantum gate and `expectedNetwork` read it. Only two values exist,
  * so a node cannot invent a fresh, pin-less namespace.
  */
-import { getSetting, setSetting } from './settings';
+import { createPageNetwork, type Network, type NodeNetworkDecision } from './pageNetwork';
+import { setSetting, getSetting } from './settings';
 
-export function clientNetwork(): 'mainnet' | 'testnet' {
+/** The network value saved by this or an earlier release, or null when none is stored. */
+export function savedNetwork(): Network | null {
+  try {
+    if (localStorage.getItem('ogmara.kleverNetwork') === null) return null;
+  } catch {
+    return null;
+  }
   return getSetting('kleverNetwork') === 'testnet' ? 'testnet' : 'mainnet';
 }
+
+const page = createPageNetwork({
+  saved: savedNetwork,
+  pinned: () => getSetting('kleverNetworkPinned') === true,
+  store: (n) => {
+    setSetting('kleverNetwork', n);
+    setSetting('kleverNetworkPinned', true);
+  },
+});
+
+/** This page's network (see pageNetwork.ts); the default (mainnet) before anything is known. */
+export const clientNetwork = (): Network => page.network();
 
 /**
  * Whether the network is pinned (web 0.88.0): from then on a node's
@@ -20,29 +39,26 @@ export function clientNetwork(): 'mainnet' | 'testnet' {
  * replacing it. Before the first pin, `clientNetwork()` reads the default
  * (mainnet), which keeps the post-quantum gate ON — fail closed.
  */
-export function networkPinned(): boolean {
-  return getSetting('kleverNetworkPinned') === true;
-}
+export const networkPinned = (): boolean => page.pinned();
 
 /** The value for `expectedNetwork` on clients and sockets: the pinned network, else none yet. */
-export function expectedNetwork(): 'mainnet' | 'testnet' | undefined {
-  return networkPinned() ? clientNetwork() : undefined;
-}
+export const expectedNetwork = (): Network | undefined => page.known() ?? undefined;
 
-/** Pin `network` as the configured one (first boot, or an explicit node choice). */
-export function pinClientNetwork(network: 'mainnet' | 'testnet'): void {
-  setSetting('kleverNetwork', network);
-  setSetting('kleverNetworkPinned', true);
-}
+/**
+ * The network this page is known to run on, or null before its pin. Unlike
+ * {@link clientNetwork} it never answers with the default: key-vault markers
+ * written under a guessed network would guard the wrong one.
+ */
+export const knownNetwork = (): Network | null => page.known();
 
-/** The network value saved by an earlier release, or null when none is stored. */
-function savedNetwork(): string | null {
-  try {
-    return localStorage.getItem('ogmara.kleverNetwork');
-  } catch {
-    return null;
-  }
-}
+/**
+ * Pin a network that is already saved without waiting for a node (it would be
+ * pinned as it is anyway). Returns whether the pin changed.
+ */
+export const pinSavedNetwork = (): boolean => page.pinSaved();
+
+/** The network an earlier session ran on, or null. */
+export const previousNetwork = (): Network | null => page.previous();
 
 /** sessionStorage flag: the node the user just picked may move the pinned network. */
 const ADOPT_KEY = 'ogmara:adoptNetwork';
@@ -56,12 +72,17 @@ export function allowNetworkAdoption(nodeUrl: string): void {
   }
 }
 
-/** Consume the adoption flag; true only when it was set for `nodeUrl`. */
+/**
+ * Consume the adoption flag; true only when it was set for `nodeUrl`, the node
+ * that ANSWERED. A flag set for another node stays: it belongs to the boot on
+ * that node, and this one must not use up the user's choice (security audit).
+ */
 export function takeNetworkAdoption(nodeUrl: string): boolean {
   try {
     const v = sessionStorage.getItem(ADOPT_KEY);
-    if (v !== null) sessionStorage.removeItem(ADOPT_KEY);
-    return !!v && v === nodeUrl;
+    if (!v || v !== nodeUrl) return false;
+    sessionStorage.removeItem(ADOPT_KEY);
+    return true;
   } catch {
     return false;
   }
@@ -75,23 +96,5 @@ export function takeNetworkAdoption(nodeUrl: string): boolean {
  * Returns the network to use for the Klever provider URLs, and whether the
  * pin changed (the caller re-creates the API client so it carries the pin).
  */
-export function decideNodeNetwork(
-  reported: unknown,
-  explicitChoice: boolean,
-): { network: 'mainnet' | 'testnet'; pinChanged: boolean; mismatch: boolean } {
-  const n = reported === 'testnet' ? 'testnet' : reported === 'mainnet' ? 'mainnet' : null;
-  // Upgrade from a release before the pin (spec audit S8): a network that is
-  // already SAVED is pinned as it is — never re-adopted from whichever node
-  // this first boot happens to reach.
-  if (!networkPinned() && !explicitChoice && savedNetwork() !== null) {
-    pinClientNetwork(clientNetwork());
-    return { network: clientNetwork(), pinChanged: true, mismatch: !!n && n !== clientNetwork() };
-  }
-  if (!n) return { network: clientNetwork(), pinChanged: false, mismatch: false };
-  if (!networkPinned() || explicitChoice) {
-    const pinChanged = !networkPinned() || n !== clientNetwork();
-    pinClientNetwork(n);
-    return { network: n, pinChanged, mismatch: false };
-  }
-  return { network: clientNetwork(), pinChanged: false, mismatch: n !== clientNetwork() };
-}
+export const decideNodeNetwork = (reported: unknown, explicitChoice: boolean): NodeNetworkDecision =>
+  page.decide(reported, explicitChoice);

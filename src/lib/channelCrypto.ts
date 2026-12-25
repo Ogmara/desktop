@@ -60,7 +60,7 @@ import {
   type UnconfirmedEpochKey,
 } from '@ogmara/sdk';
 import { decode } from '@msgpack/msgpack';
-import { getClient, getKnownNodes, getCurrentNodeUrl } from './api';
+import { getClient, getKnownNodes, getClientNodeUrl } from './api';
 import { e2elog, withRetry } from './e2eDebug';
 import { clientNetwork } from './clientNetwork';
 import { rowKemPub, wrapGate, type WrapGate } from './pqNode';
@@ -364,7 +364,7 @@ const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.e
 /** `/health` feature check per node (5 min): establishEpochKey needs `key_commitment_v1`. */
 let featureCache: { url: string; at: number; ok: boolean } | null = null;
 async function nodeArbitrates(): Promise<boolean> {
-  const url = getCurrentNodeUrl();
+  const url = getClientNodeUrl();
   if (featureCache && featureCache.url === url && Date.now() - featureCache.at < 5 * 60_000) return featureCache.ok;
   try {
     const h = await getClient().health();
@@ -409,7 +409,7 @@ function viewFromInfo(info: KeyCommitmentInfo): NodeView {
 }
 
 /** Views are per home node: switching node never carries another node's highest over. */
-const viewKey = (channelId: number): string => `${getCurrentNodeUrl()}#${channelId}`;
+const viewKey = (channelId: number): string => `${getClientNodeUrl()}#${channelId}`;
 
 /** Remember a fresh view (only for the still-active account). */
 function noteNodeView(ctx: DeviceCtx, channelId: number, v: NodeView): void {
@@ -438,7 +438,7 @@ const SC_MAX_ANCHOR_AGE_SECS = 7 * 24 * 60 * 60;
  * wrapper in index.tsx).
  */
 async function peerNodes(ctx: DeviceCtx, network: string): Promise<string[]> {
-  const home = getCurrentNodeUrl();
+  const home = getClientNodeUrl();
   if (peerCache && peerCache.wallet === ctx.wallet && peerCache.generation === ctx.generation
       && peerCache.home === home && Date.now() - peerCache.at < PEER_TTL_MS) {
     return peerCache.urls;

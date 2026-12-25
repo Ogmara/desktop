@@ -28,7 +28,7 @@ import { getSetting, setSetting } from './settings';
 import { SS, MAX_RETIRED_SLOTS, isValidAddress } from './vaultAccounts';
 import { vaultActiveAddress, vaultGetAddress } from './vault';
 import { signMessageAs } from './klever';
-import { getClient, getCurrentNodeUrl, getKnownNodes } from './api';
+import { getClient, getClientNodeUrl, getKnownNodes } from './api';
 import { OgmaraClient } from '@ogmara/sdk';
 import { clientNetwork } from './clientNetwork';
 import { markNoRedirect, selectPeerCandidates } from './epochPeers';
@@ -255,7 +255,7 @@ const CONFIRM_TIMEOUT_MS = 8_000;
  * A peer that ACCEPTS the binding, or can't be asked, is no confirmation.
  */
 async function revokeConfirmedByPeer(wallet: string, envelope: Uint8Array, stale: () => boolean): Promise<boolean> {
-  const peers = selectPeerCandidates({ known: getKnownNodes(), registry: [], home: getCurrentNodeUrl() })
+  const peers = selectPeerCandidates({ known: getKnownNodes(), registry: [], home: getClientNodeUrl() })
     .filter((u) => markNoRedirect(u))
     .slice(0, MAX_CONFIRM_PEERS);
   for (const u of peers) {

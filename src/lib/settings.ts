@@ -38,23 +38,6 @@ export interface Settings {
   deviceId: string;
   /** Cached enc-key binding marker "wallet:enc_pub" to avoid re-publishing. */
   encKeyBound: string;
-  /**
-   * Key-vault marker (§2.5): holds the wallet address once this device has
-   * opened or published that wallet's key vault. A later 404 for the vault is
-   * then "the node has no copy", not "empty" — backups pause instead of
-   * overwriting the real vault with a partial keyring. '' = never seen.
-   */
-  keyVaultSeen: string;
-  /**
-   * Key vault v2 marker (desktop 1.88.0, clients §8.5.1): the wallet address
-   * once this device opened or published that wallet's v2 vault; a later v2
-   * 404 is then `blocked:missing`, never a reason to mint.
-   */
-  keyVaultV2Seen: string;
-  /** Id (hex) of the v2 recovery-code slot this device created or opened with ('' = none). */
-  keyVaultV2RecoverySlot: string;
-  /** One-time "create a recovery code" nudge after the first v1 → v2 migration: '' / 'pending' / 'done'. */
-  keyVaultV2Nudge: '' | 'pending' | 'done';
   /** Push gateway URL. Empty = auto-derive from nodeUrl (same host, port 41722). */
   pushGatewayUrl: string;
   /** Which view the app opens to after vault unlock — `news` or `chat`. */
@@ -126,7 +109,7 @@ export interface Settings {
 
   /**
    * Nodes that last reported `key_vault_v2` in `/health` (desktop 1.88.0):
-   * node URL → time (ms) of that report. Read by the vault v2 first-mint rule
+   * `<network>|<node URL>` → time (ms) of that report. Read by the vault v2 first-mint rule
    * (D34). Install-scoped, capped.
    */
   kv2Nodes: Record<string, number>;
@@ -153,10 +136,6 @@ const defaults: Settings = {
   deviceRegistered: '',
   deviceId: '',
   encKeyBound: '',
-  keyVaultSeen: '',
-  keyVaultV2Seen: '',
-  keyVaultV2RecoverySlot: '',
-  keyVaultV2Nudge: '',
   pushGatewayUrl: '',
   defaultLandingView: 'news',
   currency: 'usd',
@@ -198,12 +177,7 @@ const PER_ACCOUNT: ReadonlySet<keyof Settings> = new Set([
   'deviceRegistered',
   'encKeyBound',
   'deviceId',
-  // Whether this device has seen the account's key vault (keyVault.ts).
-  'keyVaultSeen',
-  // Vault v2 (desktop 1.88.0): seen marker and our recovery-slot id.
-  'keyVaultV2Seen',
-  'keyVaultV2RecoverySlot',
-  'keyVaultV2Nudge',
+  // The key-vault markers are per account AND network: see vaultMarkers.ts.
 ] as (keyof Settings)[]);
 
 /** Whether a key is account-scoped rather than install-scoped. */
