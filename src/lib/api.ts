@@ -7,6 +7,8 @@ import { OgmaraClient, DEFAULT_NODE_URL, discoverAndPingNodes, discoverNodesViaS
 import { getSetting, setSetting } from './settings';
 import { vaultGetSigner } from './vault';
 import { allowNetworkAdoption, clientNetwork, expectedNetwork, networkPinned } from './clientNetwork';
+import { chooseNode, FIRST_PING_TIMEOUT_MS, pingAgain, SEARCH_LIMIT_MS, SOURCE_LIMIT_MS, withLimit } from './nodeLatency';
+import { pingOlderNodes, recentEndpoints } from './registryNodes';
 
 /**
  * Reactive mirror of the active node URL. localStorage reads aren't reactive
@@ -30,14 +32,6 @@ export { activeNodeUrl };
 function discoveryNetwork(): 'mainnet' | 'testnet' {
   return getSetting('kleverNetwork') === 'testnet' ? 'testnet' : 'mainnet';
 }
-
-/** Drop SC-registered nodes that haven't anchored within this window. A node
- *  doesn't auto-deregister on-chain when it goes offline (registration is a
- *  permanent record until it deregisters), so the CLIENT applies the
- *  staleness filter — the same 7-day window the node's own cross-node media
- *  fallback uses. Nodes that have never anchored (lastAnchorAt === 0) are
- *  kept: they may simply be coming online. */
-const SC_MAX_ANCHOR_AGE_SECS = 7 * 24 * 60 * 60;
 
 let client: OgmaraClient | null = null;
 /** The node URL setting `client` was created with. */
@@ -245,7 +239,8 @@ export function setDefaultNodeUrl(url: string | null): void {
  *      `default-unreachable-fallback` reason on the result so the
  *      UI can surface a one-time notice.
  *   2. Otherwise (or after step 1's fallback): ping every candidate
- *      from `getAvailableNodes()`, pick the lowest finite ping.
+ *      from `getAvailableNodes()`, pick the lowest finite ping, but stay on
+ *      the node used last while no other one is clearly faster.
  *   3. If no candidate is reachable, leave `nodeUrl` as-is and
  *      return `no-candidates`.
  *
@@ -285,12 +280,35 @@ const MAX_NETWORK_PROBES = 6;
  */
 async function onConfiguredNetwork(url: string): Promise<boolean> {
   if (!networkPinned()) return true;
-  try {
-    const h = await new OgmaraClient({ nodeUrl: url, timeout: 3000 }).health();
-    return h.network === clientNetwork();
-  } catch {
-    return false;
-  }
+  const h = await withLimit(new OgmaraClient({ nodeUrl: url, timeout: 3000 }).health(), 3000, null);
+  return h !== null && h.network === clientNetwork();
+}
+
+/** Before the first pin: whether a node found by the app names no other network than
+ *  the one searched, so that one bad entry can't decide the network for good. */
+async function onDiscoveryNetwork(url: string): Promise<boolean> {
+  const h = await withLimit(new OgmaraClient({ nodeUrl: url, timeout: 3000 }).health(), 3000, null);
+  return h !== null && (h.network === undefined || h.network === discoveryNetwork());
+}
+
+/**
+ * The node to use now: the fastest one on the configured network, or the current
+ * one while no other is clearly faster. Null when none answered.
+ */
+async function fastestNode(): Promise<string | null> {
+  const candidates = await getAvailableNodes().catch(() => [] as NodeWithPing[]);
+  const reachable = candidates.filter((c) => c.ping !== Infinity);
+  reachable.sort((a, b) => a.ping - b.ping);
+  // Fastest node ON THE CONFIGURED NETWORK (desktop 1.88.0): a node reporting
+  // another network is skipped, never adopted. Bounded: a few health reads.
+  // Probed in parallel: the fastest node that passes wins.
+  const saved = getCurrentNodeUrl();
+  const probed = reachable.filter((c, i) => i < MAX_NETWORK_PROBES || c.url === saved);
+  const ok = await Promise.all(probed.map((c) => (
+    networkPinned() || c.url === saved ? onConfiguredNetwork(c.url) : onDiscoveryNetwork(c.url)
+  )));
+  // The node used last is kept unless another one is clearly faster.
+  return chooseNode(probed.filter((_, i) => ok[i]), saved);
 }
 
 export async function bootstrapNodeSelection(): Promise<BootstrapResult> {
@@ -332,15 +350,7 @@ export async function bootstrapNodeSelection(): Promise<BootstrapResult> {
     // Fall through to best-ping with the default-fallback reason.
   }
 
-  const candidates = await getAvailableNodes().catch(() => [] as NodeWithPing[]);
-  const reachable = candidates.filter((c) => c.ping !== Infinity);
-  reachable.sort((a, b) => a.ping - b.ping);
-  // Fastest node ON THE CONFIGURED NETWORK (desktop 1.88.0): a node reporting
-  // another network is skipped, never adopted. Bounded: a few health reads.
-  // Probed in parallel: the fastest node that passes wins.
-  const probed = reachable.slice(0, MAX_NETWORK_PROBES);
-  const ok = await Promise.all(probed.map((c) => onConfiguredNetwork(c.url)));
-  const best: string | null = probed.find((_, i) => ok[i])?.url ?? null;
+  const best = await fastestNode();
   if (best) {
     if (best !== getCurrentNodeUrl()) switchNodeSilent(best);
     const result: BootstrapResult = {
@@ -353,6 +363,34 @@ export async function bootstrapNodeSelection(): Promise<BootstrapResult> {
   const result: BootstrapResult = { chosen: getCurrentNodeUrl(), reason: 'no-candidates' };
   setLastBootstrapResult(result);
   return result;
+}
+
+/** Wait before {@link recheckNode}: the first loads after a first start come first. */
+const RECHECK_AFTER_MS = 5000;
+
+/** After a node was found without one saved: {@link recheckNode}, once the network is
+ *  pinned (before that any network would be accepted). Gives up after a minute. */
+export function scheduleRecheck(tries = 12): void {
+  setTimeout(() => {
+    if (networkPinned()) void recheckNode();
+    else if (tries > 1) scheduleRecheck(tries - 1);
+  }, RECHECK_AFTER_MS);
+}
+
+/**
+ * Once after a FIRST start: look again and leave the node when another one is
+ * clearly faster. The first search measures during the busiest seconds and knows
+ * only the registry; the node found meanwhile lists its peers as well.
+ */
+async function recheckNode(): Promise<void> {
+  const before = getCurrentNodeUrl();
+  if (!before || getDefaultNodeUrl()) return;
+  const best = await fastestNode().catch(() => null);
+  // Pinned or changed by the user meanwhile: that choice stands.
+  if (!best || best === before || getDefaultNodeUrl() || getCurrentNodeUrl() !== before) return;
+  switchNodeSilent(best);
+  // Uploads depend on the node.
+  import('./media').then((m) => m.refreshMediaCapability()).catch(() => { /* non-critical */ });
 }
 
 /** Get the current node URL, or '' if none selected yet (fresh install
@@ -368,7 +406,7 @@ export function getCurrentNodeUrl(): string {
  * The SSRF block in the SDK is only meaningful for the web client.
  *
  * The returned list is the UNION of three sources, deduplicated by URL
- * and with the current node placed first:
+ * and sorted by latency:
  *
  * 1. `discoverAndPingNodes` — pings the current node and any peers it
  *    advertises in `/api/v1/network/nodes`. Driven by the current
@@ -386,13 +424,44 @@ export function getCurrentNodeUrl(): string {
  *    the user added stays in the picker even if neither the current
  *    node nor the SC registry lists it back.
  */
-export async function getAvailableNodes(): Promise<NodeWithPing[]> {
+export function getAvailableNodes(): Promise<NodeWithPing[]> {
+  // The node list and the start selection ask at the same moment: one search does.
+  const key = [discoveryNetwork(), getCurrentNodeUrl(), ...getKnownNodes()].join(' ');
+  if (runningSearch?.key === key) return runningSearch.nodes;
+  const nodes = withLimit(searchNodes(), SEARCH_LIMIT_MS, []).finally(() => {
+    if (runningSearch?.nodes === nodes) runningSearch = null;
+  });
+  runningSearch = { key, nodes };
+  return nodes;
+}
+
+/** Fastest first, unreachable (Infinity) last. */
+const byPing = (a: NodeWithPing, b: NodeWithPing): number => (a.ping === b.ping ? 0 : a.ping - b.ping);
+
+let runningSearch: { key: string; nodes: Promise<NodeWithPing[]> } | null = null;
+
+/** For the current node's peer list and the pings of its peers. */
+const PEERS_LIMIT_MS = 12_000;
+
+/**
+ * The current node and the peers it lists. A dead one is asked only once: the SDK
+ * would wait for its ping and then for its peer list.
+ */
+async function currentAndPeers(currentUrl: string): Promise<NodeWithPing[]> {
+  if (!currentUrl) return [];
+  const ping = await pingNode(currentUrl, FIRST_PING_TIMEOUT_MS, { allowPrivateHosts: true });
+  const known = { url: currentUrl, ping };
+  if (ping === Infinity) return [known];
+  return withLimit<NodeWithPing[]>(discoverAndPingNodes(currentUrl, { allowPrivateHosts: true }), PEERS_LIMIT_MS, [known]);
+}
+
+async function searchNodes(): Promise<NodeWithPing[]> {
   const currentUrl = getCurrentNodeUrl();
-  const discovered = currentUrl
-    ? await discoverAndPingNodes(currentUrl, { allowPrivateHosts: true }).catch(
-        () => [] as NodeWithPing[],
-      )
-    : [];
+  const network = discoveryNetwork();
+  const [discovered, scNodes] = await Promise.all([
+    currentAndPeers(currentUrl),
+    withLimit(discoverNodesViaSc(network), SOURCE_LIMIT_MS, []),
+  ]);
 
   const discoveredUrls = new Set(discovered.map((n) => n.url));
   // On-chain registry seeds + every user-added URL, even if the current
@@ -400,11 +469,7 @@ export async function getAvailableNodes(): Promise<NodeWithPing[]> {
   // ping) — still useful info; the user can pick and re-test rather than
   // lose them. SC discovery is best-effort (RPC may be down).
   const nowSecs = Math.floor(Date.now() / 1000);
-  const scNodes = await discoverNodesViaSc(discoveryNetwork()).catch(() => []);
-  const scUrls = scNodes
-    .filter((n) => !!n.endpoint)
-    .filter((n) => !n.lastAnchorAt || nowSecs - n.lastAnchorAt <= SC_MAX_ANCHOR_AGE_SECS)
-    .map((n) => n.endpoint as string);
+  const scUrls = recentEndpoints(scNodes, nowSecs);
   const extras: string[] = [];
   const pushExtra = (url: string) => {
     if (!url || discoveredUrls.has(url) || url === currentUrl || extras.includes(url)) {
@@ -415,12 +480,16 @@ export async function getAvailableNodes(): Promise<NodeWithPing[]> {
   for (const url of scUrls) pushExtra(url);
   for (const url of getKnownNodes()) pushExtra(url);
 
-  const extraPings = await Promise.all(
-    extras.map(async (url) => ({
-      url,
-      ping: await pingNode(url, 5000, { allowPrivateHosts: true }),
-    })),
+  const ping = (url: string, timeoutMs = FIRST_PING_TIMEOUT_MS) =>
+    pingNode(url, timeoutMs, { allowPrivateHosts: true });
+  const extraPings: NodeWithPing[] = await Promise.all(
+    extras.map(async (url) => ({ url, ping: await ping(url) })),
   );
+  // No node that anchored lately answers: the older ones may still work.
+  const older = await pingOlderNodes(scNodes, [...discovered, ...extraPings], ping, async (url) => {
+    const h = await withLimit(new OgmaraClient({ nodeUrl: url, timeout: 3000 }).health(), 3000, null);
+    return h?.network === network;
+  }, nowSecs);
 
   // Hostname-level dedup. Without this, a node whose `public_url` is
   // misconfigured (e.g. Odroid advertising `https://host` while the
@@ -431,7 +500,7 @@ export async function getAvailableNodes(): Promise<NodeWithPing[]> {
   //   2. Otherwise the entry with the lowest ping (= what actually works).
   // Anything that can't be URL-parsed is kept as-is keyed by its raw
   // string so a stray bad entry never silently disappears.
-  const merged = [...discovered, ...extraPings];
+  const merged = await pingAgain([...discovered, ...extraPings, ...older], ping);
   const byHost = new Map<string, typeof merged[number]>();
   for (const n of merged) {
     let host: string;
@@ -447,5 +516,5 @@ export async function getAvailableNodes(): Promise<NodeWithPing[]> {
     // Otherwise pick the lower ping.
     if (n.ping < existing.ping) byHost.set(host, n);
   }
-  return [...byHost.values()];
+  return [...byHost.values()].sort(byPing);
 }

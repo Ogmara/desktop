@@ -10,9 +10,8 @@
  *   - render a friendly "hosted on another node" placeholder for images
  *     that fail to load (FormattedText) instead of a broken-image icon.
  *
- * Node switches trigger a full webview reload (see `api.ts::switchNode`),
- * so a single boot-time fetch is enough — there's no need to track this
- * reactively across switches within one page lifetime.
+ * Fetched at boot, and again when the app itself moves to another node after a
+ * first start (`api.ts::recheckNode`). A switch by the user reloads the webview.
  */
 
 import { createSignal } from 'solid-js';

@@ -16,7 +16,7 @@
 import { Component, createSignal, Show, onMount, onCleanup } from 'solid-js';
 import { pingNode, validateNodeUrl } from '@ogmara/sdk';
 import { t } from '../i18n/init';
-import { getLastBootstrapResult, switchNode, bootstrapNodeSelection } from '../lib/api';
+import { getLastBootstrapResult, switchNode, bootstrapNodeSelection, getCurrentNodeUrl, scheduleRecheck } from '../lib/api';
 import { invoke } from '@tauri-apps/api/core';
 
 const OFFICIAL_SITE = 'https://ogmara.org';
@@ -63,6 +63,7 @@ export const NoNodeLandingPage: Component = () => {
     setError('');
     try {
       await bootstrapNodeSelection();
+      if (getCurrentNodeUrl()) scheduleRecheck();
       // If a node was found, `bootstrapNodeSelection` lands it via
       // switchNodeSilent → `activeNodeUrl()` updates → the App gate swaps this
       // screen out for the real app. If not, we stay here.
@@ -83,6 +84,7 @@ export const NoNodeLandingPage: Component = () => {
       // Skip while boot is still on its first pass, or a manual retry is running.
       if (getLastBootstrapResult() !== null && !retrying()) {
         await bootstrapNodeSelection().catch(() => {});
+        if (getCurrentNodeUrl()) scheduleRecheck();
       }
       // Finding a node unmounts this screen during the await. Re-arming then
       // would keep re-selecting nodes behind the running app.

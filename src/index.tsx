@@ -5,7 +5,7 @@ import { App } from './App';
 import { initI18n } from './i18n/init';
 import { initTheme } from './lib/theme';
 import { setContractAddress, setKleverNetwork } from './lib/klever';
-import { getClient, bootstrapNodeSelection, resetClient, getClientNodeUrl } from './lib/api';
+import { getClient, bootstrapNodeSelection, getCurrentNodeUrl, scheduleRecheck, resetClient, getClientNodeUrl } from './lib/api';
 import { decideNodeNetwork, networkPinned, pinSavedNetwork, previousNetwork, takeNetworkAdoption } from './lib/clientNetwork';
 import { migrateVaultMarkers } from './lib/vaultMarkers';
 import { getSetting } from './lib/settings';
@@ -145,8 +145,9 @@ function loadNodeConfig(attempt = 0): void {
 
 // Bootstrap node selection (v1.23.0+ / spec 5 §1.1): land on the
 // pinned default if set and reachable, otherwise pick the lowest-
-// ping candidate. Runs BEFORE the networkStats fetch so on-chain
-// config comes from the right node.
+// ping candidate (the node used last is kept while none is clearly
+// faster). Runs BEFORE the networkStats fetch so on-chain config comes from the right node.
+const firstStart = !getCurrentNodeUrl();
 bootstrapNodeSelection()
   .catch(() => { /* leave nodeUrl as-is */ })
   .finally(() => {
@@ -157,6 +158,7 @@ bootstrapNodeSelection()
     import('./lib/media').then(({ refreshMediaCapability }) => {
       refreshMediaCapability();
     }).catch(() => { /* non-critical */ });
+    if (firstStart && getCurrentNodeUrl()) scheduleRecheck();
   });
 
 // Disable native browser context menu globally so only in-app right-click menus appear.
