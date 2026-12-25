@@ -6,6 +6,10 @@ on:
       - 'v*'
   workflow_dispatch:
 
+# Only the release job may write; the build jobs run npm, Cargo and third-party actions.
+permissions:
+  contents: read
+
 env:
   APP_NAME: ogmara
 
@@ -182,12 +186,19 @@ jobs:
   # workflow_dispatch from a branch, github.ref_name would be the branch name
   # (e.g. "main"), which would otherwise create a bogus "main" prerelease/tag.
   # Manual runs still build + upload artifacts; they just skip publishing.
+  #
+  # RELEASE_SIGNING_KEY lives in the `release` environment, which only `v*` tags
+  # may use. No npm, Cargo or third-party action runs in this job. The public half
+  # is `release-signers` in this repo.
   release:
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: write
+      id-token: write
+      attestations: write
 
     steps:
       - name: Checkout
@@ -220,31 +231,62 @@ jobs:
       - name: List artifacts
         run: find artifacts -type f | sort
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3
+      - name: Sign the checksums
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          if [ -z "$RELEASE_SIGNING_KEY" ]; then
+            echo "::error::the release environment has no signing key"; exit 1
+          fi
+          mkdir out
+          find artifacts -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.dmg' \) -exec cp -n {} out/ \;
+          [ "$(ls out | wc -l)" = 5 ] || { echo "::error::expected 5 files"; ls out; exit 1; }
+          cd out
+          sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS .
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/key"' EXIT
+          printf '%s\n' "$RELEASE_SIGNING_KEY" > "$RUNNER_TEMP/key"
+          ssh-keygen -Y sign -f "$RUNNER_TEMP/key" -n ogmara-release SHA256SUMS
+          chmod 644 SHA256SUMS SHA256SUMS.sig
+          # What users will run; fails when the key is not the published one.
+          ssh-keygen -Y verify -f ../release-signers -I ogmara -n ogmara-release -s SHA256SUMS.sig < SHA256SUMS
+          cat SHA256SUMS
+
+      # GitHub's own record that these files were built by this workflow.
+      - name: Attest where the files were built
+        uses: actions/attest@v4
         with:
-          name: Ogmara Desktop v${{ steps.version.outputs.version }}${{ steps.version.outputs.title_suffix }}
-          tag_name: ${{ github.ref_name }}
-          prerelease: ${{ steps.version.outputs.prerelease }}
-          generate_release_notes: true
-          body: |
-            ## Ogmara Desktop v${{ steps.version.outputs.version }} — ${{ steps.version.outputs.heading }}
+          subject-path: out/ogmara-*
 
-            Decentralized chat and news on Klever blockchain. Standalone wallet, no browser extension needed.
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          FULL: ${{ steps.version.outputs.version }}${{ steps.version.outputs.suffix }}
+          TITLE_SUFFIX: ${{ steps.version.outputs.title_suffix }}
+          HEADING: ${{ steps.version.outputs.heading }}
+          NOTICE: ${{ steps.version.outputs.notice }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+        run: |
+          cat > notes.md <<NOTES
+          ## Ogmara Desktop v$VERSION — $HEADING
 
-            ### Downloads
-            | Platform | File |
-            |----------|------|
-            | Windows (installer) | `ogmara-${{ steps.version.outputs.version }}${{ steps.version.outputs.suffix }}-windows-setup.exe` |
-            | Windows (MSI) | `ogmara-${{ steps.version.outputs.version }}${{ steps.version.outputs.suffix }}-windows.msi` |
-            | Linux (AppImage) | `ogmara-${{ steps.version.outputs.version }}${{ steps.version.outputs.suffix }}-linux-x86_64.AppImage` |
-            | Linux (deb) | `ogmara-${{ steps.version.outputs.version }}${{ steps.version.outputs.suffix }}-linux-amd64.deb` |
-            | macOS (DMG) | `ogmara-${{ steps.version.outputs.version }}${{ steps.version.outputs.suffix }}-macos-arm64.dmg` |
+          Decentralized chat and news on Klever blockchain. Standalone wallet, no browser extension needed.
 
-            ${{ steps.version.outputs.notice }}
-          files: |
-            artifacts/**/*.exe
-            artifacts/**/*.msi
-            artifacts/**/*.AppImage
-            artifacts/**/*.deb
-            artifacts/**/*.dmg
+          ### Downloads
+          | Platform | File |
+          |----------|------|
+          | Windows (installer) | \`ogmara-$FULL-windows-setup.exe\` |
+          | Windows (MSI) | \`ogmara-$FULL-windows.msi\` |
+          | Linux (AppImage) | \`ogmara-$FULL-linux-x86_64.AppImage\` |
+          | Linux (deb) | \`ogmara-$FULL-linux-amd64.deb\` |
+          | macOS (DMG) | \`ogmara-$FULL-macos-arm64.dmg\` |
+
+          ### Check your download
+          \`SHA256SUMS\` lists the checksum of every file and is signed with the Ogmara
+          release key. How to check it: [README](https://github.com/Ogmara/desktop#check-a-download).
+
+          $NOTICE
+          NOTES
+          gh release create "$GITHUB_REF_NAME" out/* --verify-tag --prerelease="$PRERELEASE" \
+            --title "Ogmara Desktop v$VERSION$TITLE_SUFFIX" --notes-file notes.md --generate-notes

@@ -69,6 +69,39 @@ xcode-select --install
 - [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
 - [WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) (pre-installed on Windows 10/11)
 
+## Check a Download
+
+From version 1.90.0 on, every release has a file `SHA256SUMS` with the checksum of each
+download, signed with the Ogmara release key (`SHA256SUMS.sig`). To check a download, put
+it in one folder with both files.
+
+Linux and macOS (`ssh-keygen` is already installed):
+
+```bash
+echo 'ogmara namespaces="ogmara-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPwC0UGuH11LREP1Xgvje0D0SeFdtifHBtyjV6RigzwT' > release-signers
+ssh-keygen -Y verify -f release-signers -I ogmara -n ogmara-release -s SHA256SUMS.sig < SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS     # macOS: shasum -a 256 -c --ignore-missing SHA256SUMS
+```
+
+The first check must say `Good "ogmara-release" signature for ogmara`, the second `OK`
+for your file.
+
+Windows (Command Prompt, with the [`release-signers`](release-signers) file from this
+repository in the same folder):
+
+```bat
+ssh-keygen -Y verify -f release-signers -I ogmara -n ogmara-release -s SHA256SUMS.sig < SHA256SUMS
+certutil -hashfile ogmara-1.90.0-windows-setup.exe SHA256
+```
+
+The last line must show the same checksum as `SHA256SUMS`.
+
+With the GitHub CLI you can also check that a file was built from this repository:
+`gh attestation verify <file> --repo Ogmara/desktop`.
+
+The installers do not carry a Windows or Apple certificate yet, so both systems still
+warn about an unknown publisher.
+
 ## Development
 
 ```bash

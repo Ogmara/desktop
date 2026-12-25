@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   can switch the network, and on mainnet transactions cost real KLV. A node that cannot
   be reached is labelled by its last recorded report, or not at all.
 
+### Security
+
+- Releases now come with a checksum list signed with the Ogmara release key, and with
+  GitHub's proof of where the files were built. The README says how to check a download.
+
 ## [1.89.4] - 2026-12-25
 
 ### Fixed
