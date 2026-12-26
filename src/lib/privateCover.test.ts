@@ -353,6 +353,21 @@ test('public mode (positively public, below floor, no pin): node list, no proofs
   assert.deepEqual(keysOf(r.targets), [`${ME}:me1`, `${M1}:m1a`, `${M2}:m2a`]);
 });
 
+test('public mode: a leftover device address in the member list is no target (desktop 1.91.0)', async () => {
+  const leftover = 'ogd1' + 'q'.repeat(58);
+  const net = fakeNet({
+    members: [ME, leftover, M1],
+    keys: new Map([
+      [ME, [{ device_id: 'me1', enc_pub: 'e-me1', created_at: 1, ts: 1 }]],
+      [leftover, [{ device_id: 'x1', enc_pub: 'e-x1', created_at: 1, ts: 1 }]],
+      [M1, [{ device_id: 'm1a', enc_pub: 'e-m1a', created_at: 1, ts: 1 }]],
+    ]),
+  });
+  const r = await resolveCoverTargets(targetDeps(net), { self: ME, channelId: PUB, hint: false });
+  assert.deepEqual(keysOf(r.targets), [`${ME}:me1`, `${M1}:m1a`]);
+  assert.equal(r.skipped, 1, 'counts against "only my own devices"');
+});
+
 test('N1: unknown type below the floor defers — no member list, no member-proofs', async () => {
   const net = fakeNet();
   await assert.rejects(resolveCoverTargets(targetDeps(net), { self: ME, channelId: PUB, hint: undefined }), CoverDeferredError);
@@ -572,7 +587,7 @@ test('channelCrypto: SDK deps are wired to the behaviour-tested modules', () => 
   assert.match(cc, /ownSlotWrapOpts\(how\.author, ctx\.wallet, meta, how\.nodeHighest\)/);
   assert.match(cc, /putLegacyKey\(keys, scopeHex, env\.epoch, key, ctx\.generation, nv\.highest\) === 'missing'/);
   assert.match(cc, /return markFinalFromCommitment\(keys, scopeHex, epoch, info, ctx\.generation\);/);
-  assert.match(cc, /return \{ targets, incomplete: r\.incomplete, rejected: r\.targets\.length - targets\.length \};/);
+  assert.match(cc, /return \{ targets, incomplete: r\.incomplete, rejected: r\.targets\.length - targets\.length \+ \(r\.skipped \?\? 0\) \};/);
   assert.doesNotMatch(cc, /keys\.put\([^)]*currentSwitchGeneration\(\)/, 'flows put with the CAPTURED generation');
   const dec = fnBody(cc, 'export async function decryptChannelMessage(');
   assert.match(dec, /if \(!nv\.known\) return \{ kind: 'waiting' \};/);
@@ -585,7 +600,7 @@ test('channelCrypto: SDK deps are wired to the behaviour-tested modules', () => 
   assert.match(fetchFn, /if \(!acceptFetchedEnvelope\(requested, env\.epoch\)\) \{/);
   const best = fnBody(cc, 'async function bestChannelKey(');
   assert.match(best, /await refreshTrust\(ctx, channelId, scope, scopeHex, nv, hint\);/);
-  assert.match(best, /return keys\.sendKey\(scopeHex, nv\.highest\);/);
+  assert.match(best, /const best = keys\.sendKey\(scopeHex, nv\.highest\);[\s\S]*?return best;/);
   const coverFn = fnBody(cc, 'export async function coverChannelMembers(');
   assert.match(coverFn, /const wrappable = held\.trusted && held\.final;/);
   assert.match(coverFn, /if \(action === 'publish' && !wrappable\) \{/);
@@ -614,6 +629,12 @@ test('channelCrypto: rotation obeys the id-floor rule; the send path never waits
   assert.doesNotMatch(send, /return 'rekeying';/, 'every re-keying answer is aligned with the banner state');
   assert.doesNotMatch(send, /await rotateChannelKey/);
   assert.match(send, /if \(mode === 'defer'\) return 'waiting';/);
+  // A channel that does not rotate keeps its key: nothing is started for it.
+  assert.match(send, /const keep = info\.state === 'arbitrated' && !rotationAllowed\(channelId, hasPin\);[\s\S]*?if \(keep && !unfinished\) \{[\s\S]*?return 'key_elsewhere';\s*\}[\s\S]*?startDrive\(/);
+  // A key we hold that only is not final yet, or our own unfinished epoch, is finished instead.
+  assert.match(send, /const unfinished = keys\.evidence\(scopeHex, nodeHighest\) >= info\.epoch\s*\|\| loadPendingEpochs\(/);
+  assert.match(fnBody(cc, 'async function driveEpoch('), /keepKey: !rotationAllowed\(/);
+  assert.equal((cc.match(/replaceEpoch: info\.epoch/g) ?? []).length, 1, 'only the user-confirmed action replaces a key');
   const heal = fnBody(cc, 'async function maybeHeal(');
   assert.match(heal, /healApplies\(\{/);
   assert.match(heal, /gatedPlan\(\s*gate, channelId, \(\) => alreadyAt\(scopeHex, epoch \+ 1, nv\.highest\)/);

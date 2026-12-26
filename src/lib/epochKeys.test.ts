@@ -277,6 +277,54 @@ test('a legacy epoch moves to the next epoch; split / escalate hops are bounded'
   assert.ok(node2.winners.size <= 2, 'at most one gated move (the gate allows one escalation per 10 min)');
 });
 
+test('keepKey: a key that never reached this device is not replaced; without it the channel moves on', async () => {
+  for (const keepKey of [true, false]) {
+    const clock = new Clock();
+    const node = new FakeNode(clock, PUB);
+    // Another member's final key at epoch 1, never wrapped to this device.
+    node.publish(M1, { target: M1, deviceId: 'b1', encPub: new Uint8Array(32) }, new Uint8Array(32).fill(7), clock.now(), 1);
+    clock.t += FINALITY;
+    const store = memStore();
+    const before = node.publishes;
+    const r = await runEpochKey(io(node, ME, 'a1', [dev(ME, 'a1')]), acct(clock), store, { epoch: 1, epochKnownToExist: true, mode: 'public', keepKey });
+    if (keepKey) {
+      assert.deepEqual([r.kind, r.kind === 'blocked' && r.reason, r.epoch], ['blocked', 'key_elsewhere', 1]);
+      assert.equal(node.publishes, before, 'nothing published');
+      assert.equal(loadPendingEpochs(store, ME, NET).size, 0, 'not resumed later either');
+    } else {
+      assert.deepEqual([r.kind, r.epoch], ['key', 2]);
+    }
+  }
+});
+
+test('keepKey: one confirmation replaces the confirmed epoch only; a refused move leaves the gate slot free', async () => {
+  const clock = new Clock();
+  const node = new FakeNode(clock, PUB);
+  const foreign = (e: number) => node.publish(M1, { target: M1, deviceId: 'b1', encPub: new Uint8Array(32) }, new Uint8Array(32).fill(e + 6), clock.now(), e);
+  foreign(1);
+  clock.t += FINALITY;
+  const a = acct(clock);
+  const run = (epoch: number, replaceEpoch?: number) => runEpochKey(io(node, ME, 'a1', [dev(ME, 'a1')]), a, memStore(), {
+    epoch, epochKnownToExist: true, mode: 'public', keepKey: true, replaceEpoch,
+  });
+  assert.equal((await run(1)).kind, 'blocked');
+  foreign(2); // somebody else replaced it meanwhile
+  clock.t += FINALITY;
+  const late = await run(2, 1);
+  assert.deepEqual([late.kind, late.kind === 'blocked' && late.reason], ['blocked', 'key_elsewhere'], 'epoch 2 was not confirmed');
+  const own = await run(2, 2);
+  assert.deepEqual([own.kind, own.epoch], ['key', 3], 'not gated by the refused moves before');
+});
+
+test('keepKey: a node that lacks the epoch we hold a key for never gets a second key', async () => {
+  const clock = new Clock();
+  const node = new FakeNode(clock, PUB);
+  const r = await runEpochKey(io(node, ME, 'a1', [dev(ME, 'a1')], { holdsKeyAt: (e) => e === 1 }), acct(clock), memStore(), {
+    epoch: 1, epochKnownToExist: false, mode: 'public', keepKey: true,
+  });
+  assert.deepEqual([r.kind, r.kind === 'blocked' && r.reason, node.publishes], ['blocked', 'node_unrecoverable', 0]);
+});
+
 test('early use only for the creator\'s first key of a brand-new channel (only own devices targeted)', async () => {
   const clock = new Clock();
   const node = new FakeNode(clock, PRIV);

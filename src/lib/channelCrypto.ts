@@ -196,6 +196,8 @@ function cacheVerified(
     return;
   }
   if (r === 'stale') return;
+  // A key arrived: "this device has no key yet" is over (a send re-checks).
+  if (channelKeyStatus(channelId) === 'key_elsewhere') setStatus(ctx, channelId, null);
   const primary = keys.entriesAt(scopeHex, epoch)[0];
   if ((r === 'stored' || r === 'promoted') && primary && sameBytes(primary.key, key) && ctxStillFresh(ctx)) {
     saveKeyMeta(proofStore, ctx.wallet, network, channelId, epoch, meta);
@@ -794,7 +796,9 @@ async function bestChannelKey(
     assertFresh(() => ctxStillFresh(ctx));
   }
   await refreshTrust(ctx, channelId, scope, scopeHex, nv, hint);
-  return keys.sendKey(scopeHex, nv.highest);
+  const best = keys.sendKey(scopeHex, nv.highest);
+  if (best && channelKeyStatus(channelId) === 'key_elsewhere') setStatus(ctx, channelId, null);
+  return best;
 }
 
 // --- Epoch establishment (SDK establishEpochKey) --------------------------------------------
@@ -876,8 +880,8 @@ async function driveEpoch(ctx: DeviceCtx, channelId: number, network: string, pl
           return et ? [et] : [];
         });
         // Carried out for the early-use rule: unverifiable members and dropped
-        // targets mean "maybe not only us".
-        return { targets, incomplete: r.incomplete, rejected: r.targets.length - targets.length };
+        // targets (or a skipped device address) mean "maybe not only us".
+        return { targets, incomplete: r.incomplete, rejected: r.targets.length - targets.length + (r.skipped ?? 0) };
       },
       publish: async (t, key, keyTs, e) => {
         assertFresh(fresh);
@@ -908,7 +912,13 @@ async function driveEpoch(ctx: DeviceCtx, channelId: number, network: string, pl
     },
     acct,
     proofStore,
-    { epoch: plan.epoch, epochKnownToExist: plan.epochKnownToExist, mode: plan.mode, onEarly: plan.onEarly },
+    { epoch: plan.epoch, epochKnownToExist: plan.epochKnownToExist, mode: plan.mode, onEarly: plan.onEarly,
+      // A channel that does not rotate keeps its key: replacing it only because
+      // it did not reach THIS device would lock every member out until the new
+      // one is delivered. Only the user may decide that nobody has it any more.
+      keepKey: !rotationAllowed(channelId, loadPin(proofStore, ctx.wallet, network, channelId) !== undefined),
+      replaceEpoch: plan.replaceEpoch,
+    },
   );
 }
 
@@ -1313,14 +1323,16 @@ export async function coverChannelMembers(
 // --- Send ---------------------------------------------------------------------------------
 
 /** Why a send has no key right now. */
-export type ChannelKeyWait = 'waiting' | 'rekeying' | 'node_problem';
+export type ChannelKeyWait = 'waiting' | ChannelKeyStatus;
 
 /**
  * Ensure a channel key for sending. Returns the key, a {@link ChannelKeyWait}
  * (`waiting`: no key yet and this client may not establish — a non-mod member
  * waits for a mod to seed/cover it; `rekeying`: a rotation / first key is in
  * progress, ~2 min until it is final; `node_problem`: this node cannot
- * establish keys), or `null` if the device isn't ready.
+ * establish keys; `key_elsewhere`: the channel has a key this device did not
+ * get yet, and a channel that does not rotate keeps it — see
+ * {@link createNewChannelKey}), or `null` if the device isn't ready.
  *
  * Never blocks a send for the ~2 min a rotation takes to become final: the
  * drive runs in the background and the send reports `rekeying`. Only the
@@ -1401,6 +1413,22 @@ export async function ensureChannelKeyForSend(
   noteNodeView(ctx, channelId, viewFromInfo(info));
   const modeHint: CoverModeHint = mode === 'public' ? 'public' : 'verify';
   if (info.epoch >= 1 && info.state !== 'none') {
+    const keep = info.state === 'arbitrated' && !rotationAllowed(channelId, hasPin);
+    // A retry of an unfinished epoch is already scheduled: it settles this.
+    if (keep && rekeys.pending(channelId)) return alignWait('rekeying', channelKeyStatus(channelId));
+    // We do hold the key and it only is not final yet, or this device began the
+    // epoch itself: finish that below (`keepKey` never lets it move on).
+    const unfinished = keys.evidence(scopeHex, nodeHighest) >= info.epoch
+      || loadPendingEpochs(proofStore, ctx.wallet, network).has(channelId);
+    if (keep && !unfinished) {
+      // A channel that does not rotate: its key is valid, this device just did
+      // not get it yet. Another device or member hands it over; start nothing.
+      e2elog('channel send: the channel has a key this device did not get yet — not replacing it', { channelId, epoch: info.epoch });
+      setStatus(ctx, channelId, 'key_elsewhere');
+      // Nobody can hand the key to a device without a bound encryption key.
+      void ensureDeviceEncBinding().catch(() => undefined);
+      return 'key_elsewhere';
+    }
     // The channel already has a key on the node, just not for this device:
     // adopt it (the SDK waits for a verified wrap and escalates if it never comes).
     const ep = Math.max(info.epoch, effFloor, 1);
@@ -1447,6 +1475,42 @@ export async function ensureChannelKeyForSend(
   return alignWait('rekeying', channelKeyStatus(channelId));
 }
 
+/**
+ * The user confirmed "create a new key" for a channel whose key never reached
+ * this device (everyone who has it is gone). Waits once more for the existing
+ * key, then opens the next epoch (the SDK's escalation, once per channel per
+ * 10 min). Never call it without that confirmation. Runs in the background; the
+ * channel status shows the progress. False: not started (node unreachable).
+ */
+export async function createNewChannelKey(channelId: number, hint: boolean | undefined): Promise<boolean> {
+  const ctx = await deviceCtx();
+  if (!ctx) return false;
+  try {
+    await establishing.get(channelId); // never join a running drive: it would drop the confirmed plan
+    const network = await getClient().getNetwork();
+    assertFresh(() => ctxStillFresh(ctx));
+    const info = await getClient().getKeyCommitment(channelId);
+    assertFresh(() => ctxStillFresh(ctx));
+    if (channelKeyStatus(channelId) !== 'key_elsewhere') return true; // the key arrived meanwhile
+    if (info.state !== 'arbitrated') {
+      setStatus(ctx, channelId, null); // nothing to replace: the next send seeds / moves
+      return true;
+    }
+    const mode = coverMode(channelId, hint, loadPin(proofStore, ctx.wallet, network, channelId) !== undefined);
+    if (mode === 'defer') return false; // channel type not known yet
+    rekeys.cancel(channelId); // an older retry must not run in place of the confirmed plan
+    e2elog('channel: the user asked for a new key', { channelId, epoch: info.epoch });
+    void startDrive(ctx, channelId, async () => ({
+      epoch: info.epoch, epochKnownToExist: true, mode: mode === 'public' ? 'public' : 'verify', floor: info.epoch, replaceEpoch: info.epoch,
+    }));
+    return true;
+  } catch (e) {
+    if (e instanceof StaleAccountError) return true; // another account now: nothing to report
+    e2elog('channel new key: not started', { channelId, err: (e as Error)?.message });
+    return false;
+  }
+}
+
 /** Build a signed, encrypted ChatMessage for an encrypted channel. `floor` is the
  *  channel's `key_epoch_floor` (P2d) — the message is encrypted at ≥ the floor
  *  where rotation applies. `hint` is the channel type for any establish/cover
@@ -1472,7 +1536,7 @@ export async function buildEncryptedChannelMsg(
   hint: boolean | undefined,
 ): Promise<Uint8Array | ChannelKeyWait> {
   const established = await ensureChannelKeyForSend(channelId, canEstablish, floor, hint);
-  if (established === 'waiting' || established === 'rekeying' || established === 'node_problem') return established;
+  if (typeof established === 'string') return established;
   if (!established) throw new Error('device not ready for encrypted channels');
   return buildEncryptedChannelMessage(established.signer, {
     channelId, convKey: established.convKey, epoch: established.epoch,
@@ -1485,7 +1549,12 @@ export async function buildEncryptedChannelMsg(
 
 /** The i18n key for a {@link ChannelKeyWait}. */
 export function channelKeyWaitMessage(w: ChannelKeyWait): string {
-  return w === 'rekeying' ? 'channel_rekeying' : w === 'node_problem' ? 'channel_key_node_problem' : 'channel_waiting_for_key';
+  switch (w) {
+    case 'rekeying': return 'channel_rekeying';
+    case 'node_problem': return 'channel_key_node_problem';
+    case 'key_elsewhere': return 'channel_key_elsewhere';
+    default: return 'channel_waiting_for_key';
+  }
 }
 
 // --- Decrypt --------------------------------------------------------------------------------

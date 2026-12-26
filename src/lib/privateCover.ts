@@ -423,6 +423,8 @@ export interface TargetsResult {
   mode: 'verify' | 'public';
   /** Some wallets could not be verified / fetched right now — worth one later retry. */
   incomplete: boolean;
+  /** Listed device addresses that are no targets: somebody is behind them, so we are not alone. */
+  skipped?: number;
 }
 
 const MEMBER_PAGE = 200;
@@ -466,7 +468,13 @@ export async function resolveCoverTargets(deps: TargetDeps, args: TargetArgs): P
     if (page === MEMBER_PAGE_CAP) deps.log('channel targets: member pagination cap hit (>10k)', { channelId });
   }
 
-  const wallets = [...new Set(mode === 'verify' ? [self, ...listed] : listed)];
+  // Only wallets hold keys. A device address (`ogd1…`) is what a join left
+  // behind when the device was not linked to its wallet yet: the node answers
+  // with the WALLET's rows, which never verify for the device address, and the
+  // member would show up as "needs an app update".
+  const members = listed.filter((a) => a.startsWith('klv1'));
+  const skipped = listed.length - members.length;
+  const wallets = [...new Set(mode === 'verify' ? [self, ...members] : members)];
   const rowsByWallet = new Map<string, EncKeyRow[]>();
   let incomplete = false;
   for (const w of wallets) {
@@ -502,7 +510,7 @@ export async function resolveCoverTargets(deps: TargetDeps, args: TargetArgs): P
         if (!prev || t.createdAt > prev.t.createdAt) byDevice.set(coverTargetKey(t), { t, rec: k });
       }
     }
-    return { targets: await withKem(byDevice), mode, incomplete };
+    return { targets: await withKem(byDevice), mode, incomplete, skipped };
   }
 
   // Only wallets with an uncovered device need (re-)verification this pass.

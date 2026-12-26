@@ -351,6 +351,14 @@ export interface EpochRequest {
    * for joins by other members.
    */
   onEarly?: (k: UnconfirmedEpochKey) => void;
+  /**
+   * Never replace an existing key: `escalate` (its wrap did not reach this
+   * device) and `split` (nodes disagree on the winner) end `blocked` /
+   * `key_elsewhere`, `node_lagging` ends `node_unrecoverable`. Set for channels that do not rotate.
+   */
+  keepKey?: boolean;
+  /** `keepKey`: the user confirmed replacing the key of THIS epoch (and older ones), never a later one. */
+  replaceEpoch?: number;
   /** Max epoch moves (legacy / too-low / escalate / split / lagging) per call (default 3). */
   maxHops?: number;
 }
@@ -371,7 +379,7 @@ export type EpochKeyResult =
   /** Our own enc key is not wallet-bound: re-bind first. */
   | { kind: 'rebind'; epoch: number }
   /** Cannot proceed on this node: surface it (no automatic retry). */
-  | { kind: 'blocked'; epoch: number; reason: 'epoch_too_high' | 'node_unrecoverable' | 'unconfirmed_exhausted' | 'failed'; detail?: string };
+  | { kind: 'blocked'; epoch: number; reason: 'epoch_too_high' | 'node_unrecoverable' | 'unconfirmed_exhausted' | 'key_elsewhere' | 'failed'; detail?: string };
 
 /**
  * Run the SDK protocol for one channel, following the outcomes that move to
@@ -416,6 +424,7 @@ export async function runEpochKey(
       return { kind: 'blocked', epoch, reason: 'epoch_too_high', detail: 'local_guard' };
     }
     setPendingEpoch(store, wallet, network, channelId, { epoch, mode: req.mode });
+    const keep = req.keepKey === true && !(req.replaceEpoch !== undefined && epoch <= req.replaceEpoch);
     let onlySelf = false; // set by listTargets (called before any key is published)
     const out: EstablishEpochKeyOutcome = await establishEpochKey({
       channelId,
@@ -444,7 +453,8 @@ export async function runEpochKey(
       epochKnownToExist: known || (io.holdsKeyAt?.(epoch) ?? false),
       highestEpochSeen: io.highestEpochSeen(),
       peerCommitments: io.peerCommitments ? (e) => io.peerCommitments!(e) : undefined,
-      escalationGate: acct.gate,
+      // A move that is refused below must not spend the slot a confirmed one needs.
+      escalationGate: keep ? undefined : acct.gate,
       log: io.log,
       // Early use only for the creator's FIRST key of a brand-new channel.
       onUnconfirmed: req.onEarly
@@ -495,13 +505,21 @@ export async function runEpochKey(
       case 'needs_binding':
         return { kind: 'rebind', epoch };
       case 'escalate':
+        if (keep) {
+          done();
+          return { kind: 'blocked', epoch, reason: 'key_elsewhere' };
+        }
         if (next(epoch + 1, 'escalate')) continue;
         return { kind: 'rekeying', epoch, reason: 'hop_cap' };
       case 'split':
+        if (keep) {
+          done();
+          return { kind: 'blocked', epoch, reason: 'key_elsewhere' };
+        }
         if (next(epoch + 1, 'split')) continue;
         return { kind: 'rekeying', epoch, reason: 'hop_cap' };
       case 'node_lagging':
-        if (out.unrecoverableHere) {
+        if (out.unrecoverableHere || keep) {
           done();
           return { kind: 'blocked', epoch, reason: 'node_unrecoverable' };
         }

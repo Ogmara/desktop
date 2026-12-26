@@ -15,7 +15,7 @@ import { onWsEvent, wsSubscribeChannels, wsUnsubscribeChannels, wsConnected } fr
 import { canPost, CHANNEL_TYPE_READ_PUBLIC, CHANNEL_TYPE_PRIVATE } from '@ogmara/sdk';
 import { resolveIsEncrypted, isChannelRecordUsable, shouldAutoJoinEncryptedChannel, resolveIsPrivateForCover } from '../lib/channelEncryption';
 import { ensureEncryptedChannelMembership } from '../lib/autoJoin';
-import { buildEncryptedChannelMsg, decryptChannelMessage, coverChannelMembers, rotateChannelKey, channelKeyStatus, channelKeyWaitMessage, channelDevicesNeedingUpdate } from '../lib/channelCrypto';
+import { buildEncryptedChannelMsg, decryptChannelMessage, coverChannelMembers, rotateChannelKey, channelKeyStatus, channelKeyWaitMessage, channelDevicesNeedingUpdate, createNewChannelKey } from '../lib/channelCrypto';
 import type { DmDisplay } from '../lib/dmCrypto';
 import { MentionPopover } from '../components/MentionPopover';
 import { CommandPopover } from '../components/CommandPopover';
@@ -2015,6 +2015,21 @@ export const ChatView: Component<ChatViewProps> = (props) => {
     await client.pressButton(origin, command);
   };
 
+  /** Everyone who has the channel key is gone: replace it, only after the user confirmed. */
+  const handleCreateNewKey = async () => {
+    const cid = props.channelId;
+    const me = walletAddress();
+    if (!cid || !channelRecordUsable()) return;
+    if (!(await confirmDialog(t('channel_key_create_new_confirm')))) return;
+    // The dialog was about THIS channel and account.
+    if (props.channelId !== cid || walletAddress() !== me || !channelRecordUsable()) return;
+    const started = await createNewChannelKey(cid, coverHint());
+    if (!started && props.channelId === cid) {
+      setSendError(t('channel_key_node_problem'));
+      setTimeout(() => setSendError(null), 6000);
+    }
+  };
+
   const handleReply = (msg: any) => {
     const content = displayContent(msg);
     const preview = content.length > 80 ? content.slice(0, 80) + '...' : content;
@@ -2482,8 +2497,13 @@ export const ChatView: Component<ChatViewProps> = (props) => {
           {(s) => (
             <div class="broadcast-banner" role="status" aria-live="polite">
               <span class="broadcast-banner-text">
-                {t(s() === 'rekeying' ? 'channel_rekeying' : 'channel_key_node_problem')}
+                {t(channelKeyWaitMessage(s()))}
               </span>
+              <Show when={s() === 'key_elsewhere'}>
+                <button class="broadcast-banner-btn" onClick={() => void handleCreateNewKey()}>
+                  {t('channel_key_create_new')}
+                </button>
+              </Show>
             </div>
           )}
         </Show>

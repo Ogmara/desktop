@@ -134,6 +134,30 @@ test('applyEpochResult: the retry keeps the plan flag at the same epoch, a moved
   assert.equal(log.status.at(-1), 'node_problem');
 });
 
+test('a kept key shows key_elsewhere; a user-confirmed new key stays confirmed for its retries and its resume', async () => {
+  const { deps, log } = applyDeps();
+  applyEpochResult(deps, plan(3), { kind: 'blocked', epoch: 3, reason: 'key_elsewhere' });
+  assert.deepEqual([log.status, log.retries], [['key_elsewhere'], []]);
+  assert.equal(alignWait('rekeying', 'key_elsewhere'), 'key_elsewhere');
+  applyEpochResult(deps, { ...plan(3), replaceEpoch: 3 }, { kind: 'rekeying', epoch: 3, reason: 'x' });
+  applyEpochResult(deps, plan(3), { kind: 'rekeying', epoch: 3, reason: 'x' });
+  assert.deepEqual(log.retries.map((p) => p.replaceEpoch), [3, undefined]);
+  const seen: (number | undefined)[] = [];
+  const d = driveDeps({ pending: { epoch: 9, mode: 'public' }, drive: async (_n, p) => { seen.push(p.replaceEpoch); return key(p.epoch); } });
+  await runDrive(d.deps, async () => ({ ...plan(7), replaceEpoch: 7 }));
+  assert.deepEqual(seen, [7]);
+});
+
+test('RekeyScheduler.cancel: a scheduled retry is dropped and the budget starts over', () => {
+  const cleared: unknown[] = [];
+  let n = 0;
+  const s = new RekeyScheduler(() => ++n, (h) => cleared.push(h), 1, 1000);
+  assert.equal(s.schedule(7, () => {}), true);
+  s.cancel(7);
+  assert.deepEqual([cleared, s.pending(7)], [[1], false]);
+  assert.equal(s.schedule(7, () => {}), true, 'the new plan gets its own retry');
+});
+
 test('RekeyScheduler: one timer per channel, at most `max` per channel, reset / clear', () => {
   const timers: Array<() => void> = [];
   const cleared: unknown[] = [];

@@ -5,6 +5,24 @@ All notable changes to the Ogmara desktop app will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.91.0] - 2026-12-26
+
+### Fixed
+
+- **"A member's device needs an app update" was shown without a reason.** The member list of a
+  channel can hold a leftover entry of a device that joined before it was linked to its wallet.
+  Such entries are now ignored.
+- **A valid channel key could be replaced.** When a second
+  device wanted to write in a public channel and had not received the key yet, it created a new one
+  after a while, and all members had to wait for that. Public channels now keep their key. The app says
+  that this device has not received it yet, and that your other device or a member who has it can
+  pass it on.
+
+### Added
+
+- **"Create a new key"** for the case that nobody who has the key of a public channel comes back.
+  It asks first, because all members then need the new key.
+
 ## [1.90.5] - 2026-12-26
 
 ### Fixed

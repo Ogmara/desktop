@@ -20,10 +20,16 @@ export interface DrivePlan {
    */
   floor: number;
   onEarly?: (k: UnconfirmedEpochKey) => void;
+  /** The user confirmed a new key (`createNewChannelKey`): the one of this epoch may be replaced, no later one. */
+  replaceEpoch?: number;
 }
 
 /** Per-channel key state shown in the chat view. */
-export type ChannelKeyStatus = 'rekeying' | 'node_problem';
+export type ChannelKeyStatus =
+  | 'rekeying'
+  | 'node_problem'
+  /** The channel has a key, only this device did not get it yet; the channel does not rotate, so it is kept. */
+  | 'key_elsewhere';
 
 export interface DriveDeps {
   /** True while the captured account is still active. */
@@ -73,7 +79,7 @@ export async function runDrive(
     if (persisted) {
       const resumePlan: DrivePlan = plan && plan.epoch === persisted.epoch
         ? plan
-        : { epoch: persisted.epoch, epochKnownToExist: false, mode: persisted.mode, floor: persisted.epoch };
+        : { epoch: persisted.epoch, epochKnownToExist: false, mode: persisted.mode, floor: persisted.epoch, replaceEpoch: plan?.replaceEpoch };
       const r = await deps.drive(network, resumePlan);
       guard();
       deps.apply(network, resumePlan, r);
@@ -122,6 +128,7 @@ export function applyEpochResult(deps: ApplyDeps, plan: DrivePlan, res: EpochKey
   // node_lagging); an epoch we moved to is new.
   const again = (epochKnownToExist: boolean): DrivePlan => ({
     epoch: res.epoch, epochKnownToExist, mode: plan.mode, floor: res.epoch,
+    ...(plan.replaceEpoch !== undefined ? { replaceEpoch: plan.replaceEpoch } : {}),
   });
   switch (res.kind) {
     case 'key':
@@ -147,7 +154,7 @@ export function applyEpochResult(deps: ApplyDeps, plan: DrivePlan, res: EpochKey
       return;
     case 'blocked':
       deps.log('channel epoch: blocked on this node', { epoch: res.epoch, reason: res.reason, detail: res.detail });
-      deps.setStatus('node_problem');
+      deps.setStatus(res.reason === 'key_elsewhere' ? 'key_elsewhere' : 'node_problem');
       return;
   }
 }
@@ -191,6 +198,14 @@ export class RekeyScheduler {
 
   /** A final key: the channel's budget starts over. */
   reset(channelId: number): void {
+    this.attempts.delete(channelId);
+  }
+
+  /** Drop the channel's scheduled retry and start its budget over (the user chose another plan). */
+  cancel(channelId: number): void {
+    const h = this.timers.get(channelId);
+    if (h !== undefined) this.clearTimer(h);
+    this.timers.delete(channelId);
     this.attempts.delete(channelId);
   }
 
@@ -253,9 +268,9 @@ export async function gatedPlan(
 
 /**
  * The reason a send reports while no key is usable: a channel whose last
- * drive ended `node_problem` reports that (matching the banner), not
- * "re-keying".
+ * drive ended `node_problem` / `key_elsewhere` reports that (matching the
+ * banner), not "re-keying".
  */
-export function alignWait(w: 'waiting' | 'rekeying' | 'node_problem', status: ChannelKeyStatus | null): 'waiting' | 'rekeying' | 'node_problem' {
-  return w === 'rekeying' && status === 'node_problem' ? 'node_problem' : w;
+export function alignWait(w: 'waiting' | ChannelKeyStatus, status: ChannelKeyStatus | null): 'waiting' | ChannelKeyStatus {
+  return w === 'rekeying' && status !== null ? status : w;
 }
