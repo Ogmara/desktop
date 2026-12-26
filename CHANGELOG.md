@@ -5,6 +5,22 @@ All notable changes to the Ogmara desktop app will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.90.3] - 2026-12-26
+
+### Fixed
+
+- **The start could stay on a slow node although a fast one was available.** A guard against
+  too many `/health` requests counted all nodes together. With a wallet, the start itself
+  reached it with requests to the node used last; the guard then answered the checks of the
+  other nodes with an invented answer or that of another node, and they were rejected. The
+  guard now counts per node and only ever repeats a node's own answer.
+- A registered account could be shown as not registered while the node was busy or did not
+  answer. The app now keeps the last state and asks again.
+- The app loaded the unread counts six times at every start.
+- A node that is busy (429) is asked again after a short wait. Before, views showed "API error
+  (429)" and the node counted as unreachable (sdk-js 0.76.0).
+- The first requests of a start share one `/health` request instead of sending about 20.
+
 ## [1.90.2] - 2026-12-25
 
 ### Changed

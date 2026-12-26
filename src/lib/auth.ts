@@ -130,6 +130,8 @@ export async function connectWithKey(hexKey: string): Promise<string> {
   // Replace the anonymous socket, or this wallet gets no live DMs until restart.
   void import('./ws').then(({ initWs }) => initWs(vaultGetSigner() ?? undefined)).catch(() => {});
   setWalletJustCreated(true);
+  // Another account's state may still be set; a busy node would leave it there.
+  setIsRegistered(false);
   checkRegistrationStatus();
   // Publish this wallet's device encryption-key binding (E2E P0, §2.4) so peers
   // can wrap DM keys to it on the FIRST session — not only after a restart.
@@ -159,6 +161,8 @@ export async function generateWallet(): Promise<string> {
   setAuthStatus('ready');
   // Replace the anonymous socket, or this wallet gets no live DMs until restart.
   void import('./ws').then(({ initWs }) => initWs(vaultGetSigner() ?? undefined)).catch(() => {});
+  // Another account's state may still be set; a busy node would leave it there.
+  setIsRegistered(false);
   checkRegistrationStatus();
   // Publish this wallet's device encryption-key binding (E2E P0, §2.4).
   void ensureDeviceEncBinding().catch((e) =>
@@ -358,8 +362,13 @@ export async function disconnectWallet(): Promise<void> {
   }
 }
 
+/** Raised by every check and every known result: an older check still running must not
+ *  overwrite a newer answer (a node may not know a registration made just now). */
+let registrationRun = 0;
+
 /** Update on-chain registration status and invalidate profile cache. */
 export function setRegistrationStatus(registered: boolean): void {
+  registrationRun++;
   // Invalidate profile cache so the verified badge updates immediately
   const addr = walletAddress();
   if (addr && registered) {
@@ -376,20 +385,34 @@ export function setRegistrationStatus(registered: boolean): void {
 export async function checkRegistrationStatus(): Promise<void> {
   const addr = walletAddress();
   if (!addr) return;
-  try {
-    const resp = await getClient().getUserProfile(addr);
-    // The account can change across that await; applying afterwards would show
-    // one account's verified state for another, and cache one account's avatar
-    // under the other's (now namespaced) key.
-    if (walletAddress() !== addr) return;
-    setIsRegistered(resp.user.registered_at > 0);
-    // Cache the user's OWN avatar image locally while we're (presumably) on a
-    // node that has it, so it keeps rendering after switching to a node
-    // without IPFS / without this user's media. Best-effort, fire-and-forget.
-    import('./ownAvatar').then(({ ensureOwnAvatarCached }) =>
-      ensureOwnAvatarCached(resp.user.avatar_cid),
-    ).catch(() => { /* non-critical */ });
-  } catch {
-    setIsRegistered(false);
+  const run = ++registrationRun;
+  const outdated = () => run !== registrationRun || walletAddress() !== addr;
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    try {
+      const resp = await getClient().getUserProfile(addr);
+      // The account can change across that await; applying afterwards would show
+      // one account's verified state for another, and cache one account's avatar
+      // under the other's (now namespaced) key.
+      if (outdated()) return;
+      setIsRegistered(resp.user.registered_at > 0);
+      // Cache the user's OWN avatar image locally while we're (presumably) on a
+      // node that has it, so it keeps rendering after switching to a node
+      // without IPFS / without this user's media. Best-effort, fire-and-forget.
+      import('./ownAvatar').then(({ ensureOwnAvatarCached }) =>
+        ensureOwnAvatarCached(resp.user.avatar_cid),
+      ).catch(() => { /* non-critical */ });
+      return;
+    } catch (e) {
+      if (outdated()) return;
+      // Only the node's own "unknown user" means not registered. A busy or
+      // unreachable node says nothing: keep the state (an account switch has
+      // already reset it) and ask again.
+      if (String(e).includes('API error (404)')) {
+        setIsRegistered(false);
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 1000 * attempt));
+      if (outdated()) return;
+    }
   }
 }
