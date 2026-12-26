@@ -5,6 +5,14 @@ All notable changes to the Ogmara desktop app will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.91.1] - 2026-12-26
+
+### Fixed
+
+- **A valid key of a public channel could still be replaced.** A device that held only the channel's
+  old key from before keys were agreed through the node started a new one when it tried to pass the
+  key on to a new member, although the channel already had a newer key.
+
 ## [1.91.0] - 2026-12-26
 
 ### Fixed

@@ -568,6 +568,15 @@ export function planNextEpoch(nodeHighest: KeyCommitmentInfo, evidence: number):
 }
 
 /**
+ * May a legacy move open a new epoch? A channel that does not rotate keeps the
+ * key of an arbitrated epoch (desktop 1.91.1): an older legacy key held HERE is
+ * no reason to replace it for everyone.
+ */
+export function mayMoveLegacy(rotateAllowed: boolean, latest: Pick<KeyCommitmentInfo, 'state'>): boolean {
+  return rotateAllowed || latest.state !== 'arbitrated';
+}
+
+/**
  * Which epoch a rotation to `floor` should establish (or adopt): the node's
  * highest epoch when it is already at/above the floor and has state (someone
  * rotated — adopt it), else the next epoch past everything known.

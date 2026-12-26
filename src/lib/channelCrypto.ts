@@ -79,7 +79,7 @@ import {
   type WalletStore, type CoverTarget, type TargetsResult,
 } from './privateCover';
 import {
-  EpochAccountHolder, runEpochKey, planRotation, planNextEpoch, rotationAllowed, effectiveFloor, healApplies,
+  EpochAccountHolder, runEpochKey, planRotation, planNextEpoch, mayMoveLegacy, rotationAllowed, effectiveFloor, healApplies,
   coverTargetsAtEpoch, saveKeyMeta, loadPendingEpochs, clearPendingEpoch, commitmentState,
   type EpochAccount, type EpochKeyResult, type CoverModeHint, type KeyMeta,
 } from './epochKeys';
@@ -994,19 +994,25 @@ function rotationPlan(ctx: DeviceCtx, channelId: number, floor: number, mode: Co
 /**
  * The legacy move (a legacy key cannot cover new members): past our
  * AUTHENTICATED evidence and the node's highest epoch — never past the raw
- * cached epoch of an unverified key (`planNextEpoch`). Gated (once per
- * channel per 10 min), the token taken only when the plan really starts.
+ * cached epoch of an unverified key (`planNextEpoch`). Not past a key the
+ * channel keeps (`mayMoveLegacy`). Gated (once per channel per 10 min), the
+ * token taken only when the plan really starts.
  */
 function legacyMovePlan(ctx: DeviceCtx, channelId: number, mode: CoverModeHint) {
-  return (): Promise<DrivePlan | null> => gatedPlan(acctFor(ctx).gate, channelId, () => false, async () => {
+  return async (): Promise<DrivePlan | null> => {
     const scopeHex = toHex(computeChannelScope(channelId));
     const info: KeyCommitmentInfo = await getClient().getKeyCommitment(channelId);
     assertFresh(() => ctxStillFresh(ctx));
     const v = viewFromInfo(info);
     noteNodeView(ctx, channelId, v);
-    const p = planNextEpoch(info, keys.evidence(scopeHex, v.highest));
-    return { ...p, mode, floor: p.epoch };
-  });
+    const hasPin = loadPin(proofStore, ctx.wallet, clientNetwork(), channelId) !== undefined;
+    const kept = !mayMoveLegacy(rotationAllowed(channelId, hasPin), info);
+    if (kept) e2elog('channel cover: the channel has a newer key — legacy move not needed', { channelId, epoch: info.epoch });
+    return gatedPlan(acctFor(ctx).gate, channelId, () => kept, async () => {
+      const p = planNextEpoch(info, keys.evidence(scopeHex, v.highest));
+      return { ...p, mode, floor: p.epoch };
+    });
+  };
 }
 
 /** We already hold a TRUSTED key at or above `floor`, within reach of the node (`nodeHighest` + 256). */

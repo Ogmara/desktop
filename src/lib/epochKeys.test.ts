@@ -34,7 +34,7 @@ import {
   EpochAccountHolder,
   runEpochKey,
   planRotation,
-  planNextEpoch,
+  planNextEpoch, mayMoveLegacy,
   epochWithinReach,
   rotationAllowed,
   effectiveFloor,
@@ -798,4 +798,11 @@ test('B1 (legacy-wrap vector): a hostile commitment-less key at 100000 does not 
   // Even a hostile plan of 100001 (the old behaviour) is refused locally.
   const r2 = await runEpochKey(io(node, ME, 'a1', [dev(ME, 'a1')]), acct(clock), memStore(), { epoch: 100001, epochKnownToExist: false, mode: 'verify' });
   assert.equal(r2.kind, 'blocked');
+});
+
+test('a legacy move never passes an arbitrated key of a channel that does not rotate', () => {
+  assert.equal(mayMoveLegacy(false, { state: 'arbitrated' }), false);
+  assert.equal(mayMoveLegacy(false, { state: 'legacy' }), true);
+  assert.equal(mayMoveLegacy(false, { state: 'none' }), true);
+  assert.equal(mayMoveLegacy(true, { state: 'arbitrated' }), true, 'private channels rotate');
 });
