@@ -65,7 +65,8 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    // Byte slicing below would panic inside a multi-byte character.
+    if !s.is_ascii() || s.len() % 2 != 0 {
         return None;
     }
     (0..s.len())
@@ -79,7 +80,62 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
 /// Not a secret in the cryptographic sense — on Linux `/etc/machine-id` is
 /// world-readable — but it does not travel with the store file, which is
 /// exactly the property needed: the file alone cannot be decrypted elsewhere.
+///
+/// Read once per run: every open and every save needs it, and on macOS and
+/// (formerly) Windows it costs a child process. Only a value that was found is
+/// kept, so a failed read is repeated.
 fn machine_id() -> Option<Vec<u8>> {
+    static FOUND: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    if let Some(id) = FOUND.get() {
+        return Some(id.clone());
+    }
+    let id = read_machine_id()?;
+    Some(FOUND.get_or_init(|| id).clone())
+}
+
+/// `MachineGuid` straight from the registry.
+///
+/// This string is the secret the store key is derived from: it must stay byte
+/// for byte what `reg.exe` prints (see the test), or no existing store opens.
+#[cfg(target_os = "windows")]
+fn registry_machine_guid() -> Option<Vec<u8>> {
+    let value = windows_registry::LOCAL_MACHINE
+        .open(r"SOFTWARE\Microsoft\Cryptography")
+        .and_then(|k| k.get_string("MachineGuid"))
+        .ok()?;
+    let guid = value.split('\0').next()?.split_whitespace().last()?;
+    Some(guid.as_bytes().to_vec())
+}
+
+/// The same value through `reg.exe`, as up to 1.90.3. Starting a console program
+/// takes up to seconds, and without `CREATE_NO_WINDOW` it opens a console window.
+#[cfg(target_os = "windows")]
+fn reg_exe_machine_guid() -> Option<Vec<u8>> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    // Absolute path: bare `reg` lets CreateProcess resolve the application
+    // directory before PATH, which is a hijack vector. macOS already uses
+    // an absolute `/usr/sbin/ioreg`.
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let out = std::process::Command::new(format!(r"{system_root}\System32\reg.exe"))
+        .args([
+            "query",
+            r"HKLM\SOFTWARE\Microsoft\Cryptography",
+            "/v",
+            "MachineGuid",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&out.stdout);
+    let guid = s.split_whitespace().last()?;
+    if guid.is_empty() {
+        return None;
+    }
+    Some(guid.as_bytes().to_vec())
+}
+
+fn read_machine_id() -> Option<Vec<u8>> {
     #[cfg(target_os = "linux")]
     {
         for p in ["/etc/machine-id", "/var/lib/dbus/machine-id"] {
@@ -108,30 +164,22 @@ fn machine_id() -> Option<Vec<u8>> {
     }
     #[cfg(target_os = "windows")]
     {
-        // Absolute path: bare `reg` lets CreateProcess resolve the application
-        // directory before PATH, which is a hijack vector. macOS already uses
-        // an absolute `/usr/sbin/ioreg`.
-        let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-        let out = std::process::Command::new(format!(r"{system_root}\System32\reg.exe"))
-            .args([
-                "query",
-                r"HKLM\SOFTWARE\Microsoft\Cryptography",
-                "/v",
-                "MachineGuid",
-            ])
-            .output()
-            .ok()?;
-        let s = String::from_utf8_lossy(&out.stdout);
-        let guid = s.split_whitespace().last()?;
-        if guid.is_empty() {
-            return None;
-        }
-        Some(guid.as_bytes().to_vec())
+        registry_machine_guid().or_else(reg_exe_machine_guid)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         None
     }
+}
+
+fn sidecar_path(store_path: &Path) -> std::path::PathBuf {
+    store_path.with_extension("machine-key")
+}
+
+/// The secret in the sidecar file, if there is a valid one. Never creates it.
+fn sidecar_secret(store_path: &Path) -> Option<Vec<u8>> {
+    let s = std::fs::read_to_string(sidecar_path(store_path)).ok()?;
+    unhex(s.trim()).filter(|b| b.len() == 32)
 }
 
 /// The machine secret, with a per-install fallback.
@@ -146,13 +194,17 @@ fn machine_secret(store_path: &Path) -> Result<(Vec<u8>, bool), String> {
     if let Some(id) = machine_id() {
         return Ok((id, true));
     }
-    let side = store_path.with_extension("machine-key");
-    if let Ok(s) = std::fs::read_to_string(&side) {
-        if let Some(b) = unhex(s.trim()) {
-            if b.len() == 32 {
-                return Ok((b, false));
-            }
+    if let Some(b) = sidecar_secret(store_path) {
+        return Ok((b, false));
+    }
+    let side = sidecar_path(store_path);
+    // There, but not readable right now: it may be the only key to the store, so
+    // it must not be replaced.
+    match std::fs::read(&side) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("sidecar read error: {e}"));
         }
+        _ => {}
     }
     let mut fresh = [0u8; 32];
     getrandom::fill(&mut fresh).map_err(|e| format!("rng error: {e}"))?;
@@ -208,12 +260,16 @@ fn derive_key(secret: &[u8], salt: &[u8]) -> [u8; 32] {
 /// Encrypt `plaintext` into a serialized envelope.
 pub fn seal(store_path: &Path, plaintext: &[u8]) -> Result<String, String> {
     let (secret, _) = machine_secret(store_path)?;
+    seal_with(&secret, plaintext)
+}
+
+fn seal_with(secret: &[u8], plaintext: &[u8]) -> Result<String, String> {
     let mut salt = [0u8; 16];
     getrandom::fill(&mut salt).map_err(|e| format!("rng error: {e}"))?;
     let mut nonce_bytes = [0u8; 12];
     getrandom::fill(&mut nonce_bytes).map_err(|e| format!("rng error: {e}"))?;
 
-    let mut key_bytes = derive_key(&secret, &salt);
+    let mut key_bytes = derive_key(secret, &salt);
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key_bytes));
     let result = cipher.encrypt(
         Nonce::from_slice(&nonce_bytes),
@@ -249,12 +305,20 @@ pub fn open(store_path: &Path, contents: &str) -> Result<Vec<u8>, String> {
     if nonce.len() != 12 {
         return Err("bad nonce length".into());
     }
-    let (secret, _) = machine_secret(store_path)?;
-    let mut key_bytes = derive_key(&secret, &salt);
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key_bytes));
-    let result = cipher.decrypt(Nonce::from_slice(&nonce), Payload { msg: &ct, aad: AAD });
-    key_bytes.zeroize();
-    Ok(result.map_err(|_| "decrypt failed — wrong machine, or the file was modified".to_string())?)
+    // The sidecar as well, also when there is a machine id: the store was sealed
+    // with it if the id could not be read back then (up to 1.90.3 that took
+    // `reg.exe`, which some Windows systems block). The next save uses the id.
+    for mut secret in [machine_id(), sidecar_secret(store_path)].into_iter().flatten() {
+        let mut key_bytes = derive_key(&secret, &salt);
+        let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key_bytes));
+        let result = cipher.decrypt(Nonce::from_slice(&nonce), Payload { msg: &ct, aad: AAD });
+        key_bytes.zeroize();
+        secret.zeroize();
+        if let Ok(plaintext) = result {
+            return Ok(plaintext);
+        }
+    }
+    Err("decrypt failed — wrong machine, or the file was modified".to_string())
 }
 
 /// Whether `contents` is the pre-encryption plaintext format (a bare JSON map).
@@ -265,6 +329,52 @@ pub fn is_legacy_plaintext(contents: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A difference here would make every existing Windows store, and with it
+    /// every wallet on the device, unreadable.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_registry_value_is_what_reg_exe_prints() {
+        let direct = registry_machine_guid().expect("MachineGuid from the registry");
+        assert_eq!(direct.len(), 36, "a GUID");
+        assert_eq!(Some(direct), reg_exe_machine_guid());
+    }
+
+    /// Up to 1.90.3 a Windows system that blocks `reg.exe` got a sidecar store.
+    /// The id is readable now, and that store must still open.
+    #[test]
+    fn a_store_sealed_with_the_sidecar_opens_although_there_is_a_machine_id() {
+        let path = tmp();
+        let old = [7u8; 32];
+        let sealed = seal_with(&old, b"wallets").unwrap();
+        assert!(open(&path, &sealed).is_err(), "no sidecar yet");
+        assert!(!sidecar_path(&path).exists(), "opening never creates one");
+
+        std::fs::write(sidecar_path(&path), hex(&old)).unwrap();
+        assert_eq!(open(&path, &sealed).unwrap(), b"wallets");
+
+        let resealed = seal(&path, b"wallets").unwrap();
+        assert_eq!(open(&path, &resealed).unwrap(), b"wallets");
+        assert_eq!(std::fs::read_to_string(sidecar_path(&path)).unwrap(), hex(&old));
+    }
+
+    #[test]
+    fn a_damaged_sidecar_or_store_is_an_error_not_a_crash() {
+        let path = tmp();
+        let sealed = seal(&path, b"wallets").unwrap();
+        for junk in ["aéa", "", "zz", "\0\0", "abc"] {
+            std::fs::write(sidecar_path(&path), junk).unwrap();
+            assert_eq!(open(&path, &sealed).unwrap(), b"wallets");
+            assert!(sidecar_secret(&path).is_none());
+        }
+        assert!(open(&path, r#"{"v":2,"salt":"aéa","nonce":"aéa","ct":"aéa"}"#).is_err());
+    }
+
+    #[test]
+    fn the_machine_id_is_stable_within_a_run() {
+        assert_eq!(machine_id(), machine_id());
+        assert_eq!(machine_id(), read_machine_id());
+    }
 
     fn tmp() -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!(

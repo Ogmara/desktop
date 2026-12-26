@@ -167,6 +167,17 @@ test('the active pointer round-trips and rejects a malformed value', async () =>
   await assert.rejects(() => writeActive(store, 'bogus'), /invalid address/);
 });
 
+test('recording the account that is already active writes nothing', async () => {
+  secure.set(SS.active, A);
+  let writes = 0;
+  const counting = { ...store, setItemAsync: async (k: string, v: string) => { writes++; await store.setItemAsync(k, v); } };
+  await writeActive(counting, A);
+  assert.equal(writes, 0);
+  await writeActive(counting, B);
+  assert.equal(writes, 1);
+  assert.equal(await readActive(store), B);
+});
+
 test('readActive tolerates a poisoned store', async () => {
   secureReadsFail = true;
   assert.equal(await readActive(store), null);

@@ -1,6 +1,6 @@
 [package]
 name = "ogmara-desktop"
-version = "1.90.3"
+version = "1.90.4"
 edition = "2021"
 authors = ["Ogmara Contributors"]
 license = "MIT"
@@ -38,3 +38,7 @@ sha2 = "0.11"
 hkdf = "0.13"
 getrandom = "0.4"
 zeroize = "1.9"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# Reads the machine id without starting a process. Already in the tree (hyper-util).
+windows-registry = "0.6"

@@ -78,6 +78,9 @@ export async function readActive(store: StoreLike): Promise<string | null> {
 /** Record the active account. */
 export async function writeActive(store: StoreLike, addr: string): Promise<void> {
   if (!isValidAddress(addr)) throw new Error('invalid address');
+  // Every start gets here with the address already recorded; a write rewrites the
+  // whole encrypted store and holds up the start.
+  if ((await readActive(store)) === addr) return;
   await store.setItemAsync(SS.active, addr);
 }
 

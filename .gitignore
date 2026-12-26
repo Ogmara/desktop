@@ -4,3 +4,5 @@ src-tauri/target/
 *.tsbuildinfo
 .env
 .DS_Store
+/src-tauri/store-check/target/
+/src-tauri/store-check/Cargo.lock

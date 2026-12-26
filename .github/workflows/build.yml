@@ -97,12 +97,26 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
+      # The secure store's key comes from the machine id. On Windows this also checks
+      # that the id read from the registry is the one older versions used: a
+      # difference would make every wallet on the device unreadable.
+      - name: Test the secure store's encryption
+        shell: bash
+        working-directory: src-tauri/store-check
+        run: |
+          cp ../Cargo.lock .
+          cargo test
+
       - name: Build Tauri app
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           args: --target ${{ matrix.target }}
+
+      - name: Take the outdated libwayland-client out of the AppImage
+        if: matrix.label == 'linux'
+        run: ./scripts/fix-appimage.sh src-tauri/target/${{ matrix.target }}/release/bundle/appimage/*.AppImage
 
       # Rename artifacts to include the version (and -beta for test builds)
       - name: Rename artifacts (Windows)

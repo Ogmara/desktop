@@ -5,6 +5,21 @@ All notable changes to the Ogmara desktop app will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.90.4] - 2026-12-26
+
+### Fixed
+
+- **Windows: the start waited on a console program.** To open or save the wallet store the
+  app needs the machine id, and it started `reg.exe` for it, at least four times per start
+  while only the spinning logo was shown. It now reads the id from the registry directly
+  and only once. The value is the same, which every build checks, and a
+  store sealed while `reg.exe` was blocked still opens.
+- **Linux: the AppImage stayed an empty window on newer systems.** It contained an older
+  `libwayland-client` that does not work with newer graphics drivers. The copy of the
+  system is used now.
+- The wallet store is no longer rewritten at every start just to record the account that is
+  already active.
+
 ## [1.90.3] - 2026-12-26
 
 ### Fixed
