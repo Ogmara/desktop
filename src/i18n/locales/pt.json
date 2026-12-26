@@ -685,5 +685,9 @@
   "recovery_restore": "Usar código de recuperação",
   "recovery_restored": "Backup de chaves aberto com seu código de recuperação.",
   "recovery_check_code": "Confira o código — parece digitado errado.",
-  "keyvault_dismiss": "Fechar"
+  "keyvault_dismiss": "Fechar",
+  "tx_unknown": "A resposta da rede foi perdida. A sua transação pode ter sido concluída. Verifique-a no explorador antes de enviar novamente.",
+  "tx_earlier_done": "A sua transação anterior foi concluída. Nada foi enviado agora.",
+  "channel_name_taken": "Este nome de canal já está em uso. Nada foi pago.",
+  "channel_not_confirmed": "A rede ainda não confirmou o canal. Verifique sua carteira e tente novamente em alguns minutos."
 }

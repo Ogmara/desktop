@@ -685,5 +685,9 @@
   "recovery_restore": "Usar código de recuperación",
   "recovery_restored": "Copia de claves abierta con tu código de recuperación.",
   "recovery_check_code": "Revisa el código: parece mal escrito.",
-  "keyvault_dismiss": "Cerrar"
+  "keyvault_dismiss": "Cerrar",
+  "tx_unknown": "Se perdió la respuesta de la red. Es posible que tu transacción se haya realizado. Compruébala en el explorador antes de volver a enviar.",
+  "tx_earlier_done": "Tu transacción anterior sí se realizó. Ahora no se ha enviado nada.",
+  "channel_name_taken": "Este nombre de canal ya está en uso. No se ha pagado nada.",
+  "channel_not_confirmed": "La red aún no ha confirmado el canal. Revisa tu billetera e inténtalo de nuevo en unos minutos."
 }

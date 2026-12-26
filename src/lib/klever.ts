@@ -9,6 +9,10 @@
  * device delegation, governance voting.
  */
 
+import { encodeTransferNote } from './transferNote';
+import { ex } from './klever-explorer-links';
+import { findChannel, registerChannel } from './channelOnChain';
+import { createTxGuard, type ChainTx } from './txGuard';
 import { vaultGetSigner } from './vault';
 import { publicKeyArg } from './contractKeyArg';
 import { activeKeySpelling, isUnrevokedDelegation, waitForTransaction } from './contractTx';
@@ -134,11 +138,17 @@ function repinContractForNetwork(): void {
 /** Default fetch timeout (15 seconds). */
 const FETCH_TIMEOUT = 15_000;
 
-/** Fetch with timeout via AbortSignal. */
-function fetchWithTimeout(url: string, init?: RequestInit): Promise<Response> {
+/** Fetch with a time limit that includes reading the body, so that a stalled one can't hold the tx lock. */
+async function fetchWithTimeout(url: string, init?: RequestInit): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT);
-  return fetch(url, { ...init, signal: controller.signal }).finally(() => clearTimeout(timer));
+  try {
+    const resp = await fetch(url, { ...init, signal: controller.signal });
+    const text = await resp.text();
+    return new Response(text || null, { status: resp.status });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // Tx rate-limit + in-flight lock.
@@ -370,6 +380,27 @@ async function buildSignBroadcast(
   }
 }
 
+/** Looks a transaction up by hash; null only when the chain index says it does not have it. */
+async function lookupTx(txHash: string): Promise<ChainTx | null> {
+  const resp = await fetchWithTimeout(`${kleverProvider.api}/v1.0/transaction/${txHash}`);
+  if (resp.status === 404) return null;
+  const tx = resp.ok ? (await resp.json())?.data?.transaction : null;
+  if (!tx) throw new Error(`transaction lookup failed (HTTP ${resp.status})`);
+  return tx;
+}
+
+/** The message with the transaction's explorer page, so it can be checked. */
+function withTxLink(text: string, txHash: string): string {
+  return `${text}\n${ex.tx(txHash)}${currentNetwork === 'testnet' ? '&network=testnet' : ''}`;
+}
+
+const txGuard = createTxGuard({
+  lookup: lookupTx,
+  unknownText: (hash) => withTxLink(t('tx_unknown'), hash),
+  earlierText: (hash) => withTxLink(t('tx_earlier_done'), hash),
+  store: localStorage,
+});
+
 async function broadcastImpl(
   contracts: Array<{ type: number; payload: Record<string, unknown> }>,
   data?: string[],
@@ -384,7 +415,8 @@ async function broadcastImpl(
     contractType: c.type,
   }));
   const senderAddr = signer.walletAddress || signer.address;
-  const usedNonce = await getAccountNonce(senderAddr);
+  const guardKey = `${kleverProvider.api}|${senderAddr}`;
+  const usedNonce = await txGuard.nonceFor(guardKey, () => getAccountNonce(senderAddr));
   const sendBody: Record<string, unknown> = {
     type: contracts[0].type,
     sender: senderAddr,
@@ -444,27 +476,24 @@ async function broadcastImpl(
   // Step 4: Attach signature and broadcast (PascalCase to match Klever TX format)
   rawTx.Signature = [sigBase64];
 
-  const broadcastBody = { tx: rawTx };
-
-  const broadcastResp = await fetchWithTimeout(`${nodeBase}/transaction/broadcast`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(broadcastBody),
-  });
-  const broadcastText = await broadcastResp.text().catch(() => '');
-  let broadcastData: any;
-  try { broadcastData = JSON.parse(broadcastText); } catch { broadcastData = {}; }
-
-  if (!broadcastResp.ok || broadcastData?.error) {
-    throw new Error(parseKleverError(broadcastText, broadcastResp.status));
-  }
-  const broadcastHash = broadcastData?.data?.txsHashes?.[0]
-    || broadcastData?.data?.txHash
-    || txHash;
+  // The answer can get lost although the transaction was accepted: see txGuard.ts.
+  const broadcastHash = await txGuard.broadcast(
+    guardKey,
+    usedNonce,
+    txHash,
+    async () => {
+      const resp = await fetchWithTimeout(`${nodeBase}/transaction/broadcast`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tx: rawTx }),
+      });
+      return { ok: resp.ok, status: resp.status, text: await resp.text() };
+    },
+    (text, status) => new Error(parseKleverError(text, status)),
+  );
 
   // Track the nonce we used so consecutive TXs don't collide
   recordUsedNonce(senderAddr, usedNonce);
-
   return broadcastHash;
 }
 
@@ -624,75 +653,39 @@ export async function registerUser(
 }
 
 /**
- * Create a channel on the Ogmara smart contract.
- * Cost: ~4.8 KLV.
- * @param slug - Channel slug (lowercase alphanumeric + hyphens)
- * @param channelType - 0 = Public, 1 = ReadPublic
+ * Register a public channel on chain (~4.8 KLV) and return its ID; null when
+ * the account changed before anything was paid. See channelOnChain.ts.
  */
-export async function createChannelOnChain(slug: string, channelType: number): Promise<string> {
-  return invokeContract({
-    functionName: 'createChannel',
-    args: [stringToHex(slug), numberToHex(channelType)],
-  });
-}
-
-/**
- * Wait for a createChannel TX to confirm, then query the SC view function
- * `getChannelBySlug` to retrieve the assigned channel_id.
- */
-export async function getChannelIdFromTx(txHash: string, slug: string): Promise<number> {
-  const apiBase = kleverProvider.api;
-  const nodeBase = kleverProvider.node;
-  const maxAttempts = 20;
-  const delay = 2000;
-
-  // Step 1: Wait for TX to succeed
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const resp = await fetchWithTimeout(`${apiBase}/v1.0/transaction/${txHash}`);
-      if (!resp.ok) { await sleep(delay); continue; }
-      const data = await resp.json();
-      const tx = data?.data?.transaction;
-
-      if (!tx || !tx.status) { await sleep(delay); continue; }
-      if (tx.status === 'fail') {
-        throw new Error(tx.resultCode || 'Transaction failed');
-      }
-      if (tx.status === 'success') break;
-      await sleep(delay);
-    } catch (e: any) {
-      if (e.message?.includes('failed')) throw e;
-      await sleep(delay);
-    }
-  }
-
-  // Step 2: Query SC view function to get channel_id by slug
-  const slugHex = Array.from(new TextEncoder().encode(slug))
-    .map(b => b.toString(16).padStart(2, '0')).join('');
-
-  const vmResp = await fetchWithTimeout(`${nodeBase}/vm/hex`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      scAddress: scAddress,
-      funcName: 'getChannelBySlug',
-      args: [slugHex],
+export async function registerChannelOnChain(
+  slug: string,
+  channelType: number,
+  wallet: string,
+  sameAccount: () => boolean,
+  onWaiting: () => void,
+): Promise<number | null> {
+  const { node } = kleverProvider;
+  const contract = scAddress;
+  const view = async (funcName: string, argHex: string) => {
+    const resp = await fetchWithTimeout(`${node}/vm/hex`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scAddress: contract, funcName, args: [argHex] }),
+    });
+    return resp.json();
+  };
+  return registerChannel({
+    owner: addressToPubkeyHex(wallet),
+    find: () => findChannel(stringToHex(slug), view),
+    sameAccount,
+    create: () => invokeContract({
+      functionName: 'createChannel',
+      args: [stringToHex(slug), numberToHex(channelType)],
     }),
+    wait: waitForTxResult,
+    takenText: () => t('channel_name_taken'),
+    pendingText: () => t('channel_not_confirmed'),
+    onWaiting,
   });
-
-  if (!vmResp.ok) {
-    throw new Error('Failed to query SC for channel ID');
-  }
-
-  const vmData = await vmResp.json();
-  const hexResult = vmData?.data?.data;
-
-  if (!hexResult) {
-    throw new Error('Channel not found in SC after creation');
-  }
-
-  // Result is a hex-encoded integer (e.g., "03" = 3)
-  return parseInt(hexResult, 16);
 }
 
 /**
@@ -713,7 +706,7 @@ export async function sendTip(
 ): Promise<string> {
   // Use Math.round to avoid floating point precision issues (e.g., 0.1 * 1e6)
   const amountAtomic = Math.round(amountKlv * 1_000_000);
-  const txData = note ? [btoa(note.slice(0, 128))] : undefined;
+  const txData = note ? [encodeTransferNote(note)] : undefined;
 
   const summary = stripBidi(t('tx_confirm_tip_summary', {
     amount: amountKlv,

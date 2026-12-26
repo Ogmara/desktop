@@ -685,5 +685,9 @@
   "recovery_restore": "Wiederherstellungscode verwenden",
   "recovery_restored": "Schlüssel-Backup mit deinem Wiederherstellungscode geöffnet.",
   "recovery_check_code": "Prüfe den Code — er scheint vertippt zu sein.",
-  "keyvault_dismiss": "Schließen"
+  "keyvault_dismiss": "Schließen",
+  "tx_unknown": "Die Antwort des Netzwerks ging verloren. Deine Transaktion wurde möglicherweise ausgeführt. Prüfe sie im Explorer, bevor du erneut sendest.",
+  "tx_earlier_done": "Deine vorherige Transaktion wurde doch ausgeführt. Jetzt wurde nichts gesendet.",
+  "channel_name_taken": "Dieser Kanalname ist bereits vergeben. Es wurde nichts bezahlt.",
+  "channel_not_confirmed": "Das Netzwerk hat den Kanal noch nicht bestätigt. Prüfe deine Wallet und versuche es in ein paar Minuten erneut."
 }

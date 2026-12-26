@@ -13,7 +13,7 @@ import { t } from '../i18n/init';
 import { getClient } from '../lib/api';
 import { authStatus, walletAddress, getSigner, isRegistered } from '../lib/auth';
 import { navigate, goBack } from '../lib/router';
-import { kleverAvailable, createChannelOnChain, getChannelIdFromTx } from '../lib/klever';
+import { kleverAvailable, registerChannelOnChain } from '../lib/klever';
 import { addJoinedChannel } from '../components/Sidebar';
 import { addJoinedChannelFor } from '../lib/joined-channels';
 import { vaultListAccounts } from '../lib/vault';
@@ -68,10 +68,14 @@ export const ChannelCreateView: Component = () => {
       if (!isPrivate) {
         // Public/ReadOnly channels: on-chain SC call → extract channel_id from event
         setStatus('Submitting on-chain transaction...');
-        const txHash = await createChannelOnChain(s, channelType());
-
-        setStatus('Waiting for confirmation...');
-        channelId = await getChannelIdFromTx(txHash, s);
+        const id = await registerChannelOnChain(s, channelType(), me, sameAccount,
+          () => setStatus('Waiting for confirmation...'));
+        if (id === null) {
+          // Switched before anything was paid.
+          setInterrupted('channel_create_interrupted_private');
+          return;
+        }
+        channelId = id;
         // Switched accounts during the on-chain step: the on-chain registration
         // is done, but the L2 ChannelCreate must NOT be signed by the other
         // account. Stop and tell the user where the channel went.
@@ -293,6 +297,7 @@ export const ChannelCreateView: Component = () => {
         }
         .create-hint { font-size: var(--font-size-xs); color: var(--color-text-secondary); }
         .create-error {
+          white-space: pre-line; overflow-wrap: anywhere;
           padding: var(--spacing-sm);
           background: rgba(255,0,0,0.1);
           border-radius: var(--radius-sm);

@@ -728,6 +728,7 @@ export const NewsView: Component = () => {
         }
         .news-tag:hover { background: var(--color-accent-primary); color: var(--color-text-inverse); }
         .news-action-error {
+          white-space: pre-line; overflow-wrap: anywhere;
           font-size: var(--font-size-sm);
           color: var(--color-error);
           background: var(--color-bg-tertiary);

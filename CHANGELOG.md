@@ -5,6 +5,21 @@ All notable changes to the Ogmara desktop app will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.90.5] - 2026-12-26
+
+### Fixed
+
+- **A payment could be made twice after a lost answer.** When the connection broke off right
+  after sending, the app said "failed" although the transaction may have gone through. It now
+  looks the transaction up first, and a new try cannot be executed in addition to it, also
+  after a restart. The message names the transaction with its explorer page.
+- **A tip note with an emoji or letters such as Cyrillic or Japanese made the tip fail**
+  before anything was sent. Such notes now go through.
+- **A public channel name is checked on the chain before anything is paid.** A name taken by
+  someone else is refused without costs. A channel this wallet already registered, for example when the
+  answer got lost, is continued without paying a second time.
+- A channel creation that failed on chain is reported as failed.
+
 ## [1.90.4] - 2026-12-26
 
 ### Fixed

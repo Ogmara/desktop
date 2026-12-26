@@ -685,5 +685,9 @@
   "recovery_restore": "Use recovery code",
   "recovery_restored": "Key backup opened with your recovery code.",
   "recovery_check_code": "Check the code — it looks mistyped.",
-  "keyvault_dismiss": "Dismiss"
+  "keyvault_dismiss": "Dismiss",
+  "tx_unknown": "The answer from the network got lost. Your transaction may have gone through. Check it in the explorer before you send again.",
+  "tx_earlier_done": "Your previous transaction did go through. Nothing was sent now.",
+  "channel_name_taken": "This channel name is already taken. Nothing was paid.",
+  "channel_not_confirmed": "The network has not confirmed the channel yet. Check your wallet, then try again in a few minutes."
 }

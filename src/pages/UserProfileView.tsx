@@ -653,7 +653,7 @@ export const UserProfileView: Component<UserProfileProps> = (props) => {
         .trust-row { display: flex; flex-direction: column; align-items: center; }
         .trust-label { font-size: var(--font-size-xs); color: var(--color-text-secondary); text-transform: uppercase; }
         .trust-value { font-weight: 700; font-size: var(--font-size-md); }
-        .edit-error { font-size: var(--font-size-xs); color: var(--color-error); }
+        .edit-error { white-space: pre-line; overflow-wrap: anywhere; font-size: var(--font-size-xs); color: var(--color-error); }
         .edit-success { font-size: var(--font-size-xs); color: var(--color-success); }
       `}</style>
     </div>

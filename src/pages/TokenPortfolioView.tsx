@@ -1107,7 +1107,7 @@ export const TokenPortfolioView: Component = () => {
           margin-bottom: var(--spacing-md);
           word-break: break-all;
         }
-        .send-error {
+        .send-error { white-space: pre-line; overflow-wrap: anywhere;
           padding: var(--spacing-sm) var(--spacing-md);
           background: var(--color-bg-tertiary);
           border: 1px solid var(--color-error);

@@ -28,7 +28,7 @@ test('no captured account is never "the same"', () => {
 // and before both the L2 signature and the joined-channels write.
 test('ChannelCreateView: account re-checked before createChannel and before addJoinedChannel', () => {
   const src = readFileSync(new URL('../pages/ChannelCreateView.tsx', import.meta.url), 'utf8');
-  const confirm = src.indexOf('await getChannelIdFromTx(');
+  const confirm = src.indexOf('await registerChannelOnChain(');
   const sign = src.indexOf('await client.createChannel(');
   const join = src.indexOf('addJoinedChannel(resp.channel_id)');
   assert.ok(confirm > 0 && sign > confirm && join > sign);

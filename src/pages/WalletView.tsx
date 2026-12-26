@@ -512,7 +512,7 @@ export const WalletView: Component = () => {
         .wallet-source { font-size: var(--font-size-xs); color: var(--color-text-secondary); }
         .wallet-registered { display: flex; align-items: center; gap: var(--spacing-xs); color: var(--color-success); font-weight: 600; font-size: var(--font-size-sm); }
         .check-icon { font-size: var(--font-size-lg); }
-        .wallet-error { padding: var(--spacing-sm) var(--spacing-md); background: var(--color-error); color: white; border-radius: var(--radius-md); font-size: var(--font-size-sm); margin-bottom: var(--spacing-md); }
+        .wallet-error { white-space: pre-line; overflow-wrap: anywhere; padding: var(--spacing-sm) var(--spacing-md); background: var(--color-error); color: white; border-radius: var(--radius-md); font-size: var(--font-size-sm); margin-bottom: var(--spacing-md); }
         .wallet-success { padding: var(--spacing-sm) var(--spacing-md); background: var(--color-success); color: white; border-radius: var(--radius-md); font-size: var(--font-size-sm); margin-bottom: var(--spacing-md); }
         .wallet-pending { padding: var(--spacing-sm) var(--spacing-md); background: var(--color-warning); color: #1a1a1a; border-radius: var(--radius-md); font-size: var(--font-size-sm); margin-bottom: var(--spacing-md); }
         .wallet-export-warning { margin-top: var(--spacing-sm); padding: var(--spacing-md); background: var(--color-bg-tertiary); border: 1px solid var(--color-warning); border-radius: var(--radius-md); }

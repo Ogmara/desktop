@@ -988,6 +988,7 @@ export const NewsDetailView: Component = () => {
         }
         .detail-tag:hover { background: var(--color-accent-primary); color: var(--color-text-inverse); }
         .detail-action-error {
+          white-space: pre-line; overflow-wrap: anywhere;
           font-size: var(--font-size-sm);
           color: var(--color-error);
           background: var(--color-bg-tertiary);
