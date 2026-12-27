@@ -14,6 +14,7 @@ import { ex } from './klever-explorer-links';
 import { findChannel, registerChannel } from './channelOnChain';
 import { createTxGuard, type ChainTx } from './txGuard';
 import { vaultGetSigner } from './vault';
+import { DEVICE_PERMISSIONS_ALL, verifyDeviceDelegation, type DeviceDelegationProof } from '@ogmara/sdk';
 import { publicKeyArg } from './contractKeyArg';
 import { activeKeySpelling, isUnrevokedDelegation, waitForTransaction } from './contractTx';
 import { t } from '../i18n/init';
@@ -733,13 +734,39 @@ export async function sendTip(
  * permission and no expiry. A linked device acts with the wallet's full
  * identity on L2, and nodes (l2-node 0.158.0+) do not link a device whose
  * delegation is limited, so there is nothing narrower to offer.
- * @param devicePubKeyHex - 64-char hex Ed25519 public key of the device
+ * @param proof - the device's own signature (contract 0.13.0). It is checked
+ *   here first: the contract would refuse a bad one, but the fee is gone then.
+ * @throws DeviceProofError for a proof the contract would refuse
  */
-export async function delegateDevice(devicePubKeyHex: string): Promise<string> {
+export async function delegateDevice(proof: DeviceDelegationProof): Promise<string> {
+  const wallet = activeWalletAddress();
+  const check = await verifyDeviceDelegation(proof, { contract: scAddress, wallet });
+  if (check !== 'ok') throw new DeviceProofError(check);
+  // Never sign with an account switched to meanwhile.
+  if (activeWalletAddress() !== wallet) throw new Error('The active wallet changed; nothing was sent');
   return invokeContract({
     functionName: 'delegateDevice',
-    args: [publicKeyArg(devicePubKeyHex.toLowerCase()), numberToHex(0x07), numberToHex(0)],
+    args: [
+      publicKeyArg(proof.devicePubkeyHex), numberToHex(DEVICE_PERMISSIONS_ALL), numberToHex(0),
+      numberToHex(proof.signedAt), proof.signatureHex,
+    ],
   });
+}
+
+/** A device's proof the contract would refuse: `expired`, or not made for this wallet and network. */
+export class DeviceProofError extends Error {
+  readonly reason: 'expired' | 'invalid';
+  constructor(reason: 'expired' | 'invalid') {
+    super(`device proof ${reason}`);
+    this.name = 'DeviceProofError';
+    this.reason = reason;
+  }
+}
+
+/** The wallet that signs transactions right now. */
+function activeWalletAddress(): string {
+  const signer = requireSigner();
+  return signer.walletAddress || signer.address;
 }
 
 /** Whether `wallet` has an unrevoked on-chain delegation under exactly this spelling. */
@@ -765,14 +792,10 @@ async function hasUnrevokedDelegation(wallet: string, key: string): Promise<bool
  * @param devicePubKeyHex - 64-char hex Ed25519 public key to revoke
  */
 export async function revokeDevice(devicePubKeyHex: string): Promise<string> {
-  const activeWallet = () => {
-    const signer = requireSigner();
-    return signer.walletAddress || signer.address;
-  };
-  const wallet = activeWallet();
+  const wallet = activeWalletAddress();
   const key = await activeKeySpelling(devicePubKeyHex, (k) => hasUnrevokedDelegation(wallet, k));
   // The lookup takes a moment; never sign with an account switched to meanwhile.
-  if (activeWallet() !== wallet) throw new Error('The active wallet changed; nothing was sent');
+  if (activeWalletAddress() !== wallet) throw new Error('The active wallet changed; nothing was sent');
   return invokeContract({
     functionName: 'revokeDevice',
     args: [publicKeyArg(key)],

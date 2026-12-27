@@ -5,6 +5,17 @@ All notable changes to the Ogmara desktop app will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.92.0] - 2026-12-27
+
+Needs contract 0.13.0 for linking a device by transaction: the older contract refuses it, and the network fee is lost.
+
+### Security
+
+- **Linking a device by transaction needs the device's own signature** (contract 0.13.0). Before, any
+  registered wallet could claim a device of somebody else that was not linked yet. The Wallet page now takes a link code
+  (made with sdk-js 0.77.0, for a bot) instead of the public key. A code works for one hour and only for
+  that wallet, and is checked before anything is paid.
+
 ## [1.91.1] - 2026-12-26
 
 ### Fixed
