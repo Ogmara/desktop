@@ -109,6 +109,7 @@
   "wallet_revoke_device": "Revoke delegation",
   "wallet_delegate_full_access": "The device gets full access to your account until you revoke it. Only link devices you control.",
   "wallet_link_code": "Link code of the device",
+  "wallet_link_register_first": "Register this wallet first (see Registration above). The contract only links devices of registered wallets.",
   "wallet_link_code_hint": "For bots and other software of your own: paste the link code you created for it with the Ogmara SDK. A code works for one hour and only for this wallet.",
   "wallet_link_code_invalid": "This is not a valid link code",
   "wallet_link_code_expired": "This link code has expired. Create a new one on the device.",

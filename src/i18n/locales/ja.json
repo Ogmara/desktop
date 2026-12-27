@@ -117,6 +117,7 @@
   "wallet_revoke_device": "委任を取り消す",
   "wallet_delegate_full_access": "取り消すまで、このデバイスはアカウントに完全にアクセスできます。自分が管理するデバイスのみを登録してください。",
   "wallet_link_code": "デバイスのリンクコード",
+  "wallet_link_register_first": "先にこのウォレットを登録してください（上の登録セクション）。コントラクトが紐付けるのは登録済みウォレットのデバイスだけです。",
   "wallet_link_code_hint": "自作のボットなどのソフトウェア用です。Ogmara SDKで作成したリンクコードを貼り付けてください。コードの有効期限は1時間で、このウォレットでのみ使えます。",
   "wallet_link_code_invalid": "有効なリンクコードではありません",
   "wallet_link_code_expired": "このリンクコードは期限切れです。デバイスで新しいコードを作成してください。",

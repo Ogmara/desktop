@@ -117,6 +117,7 @@
   "wallet_revoke_device": "Revocar delegación",
   "wallet_delegate_full_access": "El dispositivo tendrá acceso completo a tu cuenta hasta que lo revoques. Vincula solo dispositivos que controles.",
   "wallet_link_code": "Código de enlace del dispositivo",
+  "wallet_link_register_first": "Registra primero esta billetera (consulta el apartado de registro más arriba). El contrato solo vincula dispositivos de billeteras registradas.",
   "wallet_link_code_hint": "Para bots y otro software propio: pega el código de enlace que creaste con el SDK de Ogmara. Un código vale una hora y solo para esta billetera.",
   "wallet_link_code_invalid": "Este código de enlace no es válido",
   "wallet_link_code_expired": "Este código de enlace ha caducado. Crea uno nuevo en el dispositivo.",

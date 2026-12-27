@@ -17,6 +17,7 @@ import {
   connectWithKey,
   disconnectWallet,
   setRegistrationStatus,
+  checkRegistrationStatus,
   getSigner,
   initAuth,
 } from '../lib/auth';
@@ -127,20 +128,24 @@ export const WalletView: Component = () => {
     navigate('/news');
   };
 
+  const toggleDelegation = () => {
+    // The status may be old: registered on the profile page, or a node that did not know it yet.
+    if (setShowDelegation(!showDelegation()) && !isRegistered()) void checkRegistrationStatus();
+  };
+
   const handleRegister = async () => {
     setError('');
     setTxPending(true);
     setTxResult(null);
     try {
       const registering = walletAddress();
-      const signer = getSigner();
-      if (!signer) throw new Error('No signer available');
+      if (!registering || !getSigner()) throw new Error('No signer available');
       // Read the fee at CONFIRM time: it is governance-set and may have
       // changed while this page sat open. A failed lookup sends no value,
       // matching pre-fee behaviour — the chain then reports the shortfall
       // rather than us blocking the attempt.
       const cost = await loadRegistrationCost();
-      const txHash = await registerUser(signer.publicKeyHex, {
+      const txHash = await registerUser(registering, {
         feeAtomic: cost.known ? cost.feeAtomic : undefined,
         viaNode: cost.operatorAddress ?? undefined,
       });
@@ -399,7 +404,7 @@ export const WalletView: Component = () => {
           <h3>{t('wallet_delegation')}</h3>
           <button
             class="wallet-btn"
-            onClick={() => setShowDelegation(!showDelegation())}
+            onClick={toggleDelegation}
           >
             {showDelegation() ? t('done') : t('wallet_delegate_device')}
           </button>
@@ -407,22 +412,27 @@ export const WalletView: Component = () => {
           <Show when={showDelegation()}>
             <div class="delegation-form">
               <h4>{t('wallet_delegate_device')}</h4>
-              <p class="wallet-hint">{t('wallet_link_code_hint')}</p>
-              <input
-                type="text"
-                class="wallet-input"
-                placeholder={t('wallet_link_code')}
-                value={linkCodeInput()}
-                onInput={(e) => setLinkCodeInput(e.currentTarget.value)}
-              />
-              <p class="wallet-hint">{t('wallet_delegate_full_access')}</p>
-              <button
-                class="wallet-btn primary"
-                onClick={() => handleDelegate(async () => decodeDeviceLinkCode(linkCodeInput()))}
-                disabled={txPending() || !linkCodeInput().trim()}
+              <Show
+                when={isRegistered()}
+                fallback={<p class="wallet-hint">{t('wallet_link_register_first')}</p>}
               >
-                {t('wallet_delegate_device')}
-              </button>
+                <p class="wallet-hint">{t('wallet_link_code_hint')}</p>
+                <input
+                  type="text"
+                  class="wallet-input"
+                  placeholder={t('wallet_link_code')}
+                  value={linkCodeInput()}
+                  onInput={(e) => setLinkCodeInput(e.currentTarget.value)}
+                />
+                <p class="wallet-hint">{t('wallet_delegate_full_access')}</p>
+                <button
+                  class="wallet-btn primary"
+                  onClick={() => handleDelegate(async () => decodeDeviceLinkCode(linkCodeInput()))}
+                  disabled={txPending() || !linkCodeInput().trim()}
+                >
+                  {t('wallet_delegate_device')}
+                </button>
+              </Show>
 
               <h4 style="margin-top: var(--spacing-md)">{t('wallet_revoke_device')}</h4>
               <input

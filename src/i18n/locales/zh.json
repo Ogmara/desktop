@@ -117,6 +117,7 @@
   "wallet_revoke_device": "撤销委托",
   "wallet_delegate_full_access": "在您撤销之前，该设备将拥有您账户的完全访问权限。请仅关联您自己控制的设备。",
   "wallet_link_code": "设备的关联码",
+  "wallet_link_register_first": "请先注册此钱包（见上方的注册部分）。合约只会关联已注册钱包的设备。",
   "wallet_link_code_hint": "用于您自己的机器人或其他软件：请粘贴您用 Ogmara SDK 为其创建的关联码。关联码一小时内有效，且仅适用于此钱包。",
   "wallet_link_code_invalid": "这不是有效的关联码",
   "wallet_link_code_expired": "此关联码已过期。请在设备上重新生成。",

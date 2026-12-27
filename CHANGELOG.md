@@ -5,6 +5,21 @@ All notable changes to the Ogmara desktop app will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.92.1] - 2026-12-27
+
+### Changed
+
+- Registering a wallet now always takes the key from the wallet's address, so a device key can never be stored as
+  the wallet's public key. Same result as before for the wallets this app holds.
+
+### Fixed
+
+- After a change of the account while the fee was being read, the new account would have paid for registering with the
+  key of the previous one. The app now stops before anything is paid.
+- **Linking a device by transaction ended in "Not registered"** for a wallet that is not registered on chain. The Wallet
+  page now says that it has to be registered first, instead of offering the link. Opening that form asks the
+  node again, for a wallet registered a moment ago.
+
 ## [1.92.0] - 2026-12-27
 
 Needs contract 0.13.0 for linking a device by transaction: the older contract refuses it, and the network fee is lost.

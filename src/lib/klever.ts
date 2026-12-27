@@ -627,13 +627,16 @@ export interface RegisterOptions {
  * Costs the Klever network fee (~11 KLV kAppFee + bandwidth) PLUS the
  * on-chain registration fee, if governance has set one.
  *
- * @param publicKeyHex - 64-char hex Ed25519 public key
+ * @param wallet - The klv1 address that registers. Its own key is what gets
+ *   stored; with an external wallet the app's signer is only a device key.
  */
 export async function registerUser(
-  publicKeyHex: string,
+  wallet: string,
   opts: RegisterOptions = {},
 ): Promise<string> {
-  const args = [stringToHex(publicKeyHex)];
+  // Never pay with an account switched to meanwhile (the fee lookup takes a moment).
+  if (activeWalletAddress() !== wallet) throw new Error('The active wallet changed; nothing was sent');
+  const args = [stringToHex(addressToPubkeyHex(wallet))];
   // `via_node` is an OptionalValue tail argument, encoded by PRESENCE.
   if (opts.viaNode) args.push(addressToPubkeyHex(opts.viaNode));
   return invokeContract({

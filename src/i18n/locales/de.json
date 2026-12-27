@@ -117,6 +117,7 @@
   "wallet_revoke_device": "Delegierung widerrufen",
   "wallet_delegate_full_access": "Das Gerät erhält vollen Zugriff auf dein Konto, bis du es widerrufst. Verknüpfe nur eigene Geräte.",
   "wallet_link_code": "Link-Code des Geräts",
+  "wallet_link_register_first": "Registriere zuerst diese Wallet (siehe Registrierung oben). Der Contract verknüpft nur Geräte registrierter Wallets.",
   "wallet_link_code_hint": "Für Bots und andere eigene Software: Füge den Link-Code ein, den du dafür mit dem Ogmara-SDK erstellt hast. Ein Code gilt eine Stunde und nur für diese Wallet.",
   "wallet_link_code_invalid": "Das ist kein gültiger Link-Code",
   "wallet_link_code_expired": "Dieser Link-Code ist abgelaufen. Erstelle auf dem Gerät einen neuen.",
