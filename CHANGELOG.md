@@ -5,6 +5,18 @@ All notable changes to the Ogmara desktop app will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.92.2] - 2026-12-28
+
+### Changed
+
+- The title and text of a news post keep their normal color when the mouse is over them. A click still opens the post.
+- The "Commented on …" line above a comment in the news feed keeps its normal color as well.
+
+### Security
+
+- Updated `notify-rust` to 4.19.1, which moves `zbus` from 5.14.0 to 6.9.0 (RUSTSEC-2026-0724). This is shipped code:
+  on Linux, a program of the same user could cut the app's desktop notifications off from D-Bus.
+
 ## [1.92.1] - 2026-12-27
 
 ### Changed
