@@ -3,7 +3,8 @@
  */
 
 import { createSignal } from 'solid-js';
-import { OgmaraClient, DEFAULT_NODE_URL, discoverAndPingNodes, discoverNodesViaSc, pingNode, validateNodeUrl, type NodeWithPing } from '@ogmara/sdk';
+import { t } from '../i18n/init';
+import { NodeMismatchError, OgmaraClient, checkNodeIdentity, DEFAULT_NODE_URL, discoverAndPingNodes, discoverNodesViaSc, pingNode, validateNodeUrl, type NodeWithPing } from '@ogmara/sdk';
 import { getSetting, setSetting } from './settings';
 import { vaultGetSigner } from './vault';
 import { allowNetworkAdoption, clientNetwork, expectedNetwork, networkPinned } from './clientNetwork';
@@ -276,6 +277,9 @@ export function getLastBootstrapResult(): BootstrapResult | null {
   return lastBootstrapResult();
 }
 
+/** 3 s for the node's answer, 1.5 s for the check of its ID. */
+const CHECKED_LIMIT_MS = 4500;
+
 /** At most this many candidates are asked for their network during boot selection. */
 const MAX_NETWORK_PROBES = 6;
 
@@ -286,14 +290,14 @@ const MAX_NETWORK_PROBES = 6;
  */
 async function onConfiguredNetwork(url: string): Promise<boolean> {
   if (!networkPinned()) return true;
-  const h = await withLimit(new OgmaraClient({ nodeUrl: url, timeout: 3000 }).health(), 3000, null);
+  const h = await withLimit(new OgmaraClient({ nodeUrl: url, timeout: 3000 }).checkedHealth(), CHECKED_LIMIT_MS, null);
   return h !== null && h.network === clientNetwork();
 }
 
 /** Before the first pin: whether a node found by the app names no other network than
  *  the one searched, so that one bad entry can't decide the network for good. */
 async function onDiscoveryNetwork(url: string): Promise<boolean> {
-  const h = await withLimit(new OgmaraClient({ nodeUrl: url, timeout: 3000 }).health(), 3000, null);
+  const h = await withLimit(new OgmaraClient({ nodeUrl: url, timeout: 3000 }).checkedHealth(), CHECKED_LIMIT_MS, null);
   return h !== null && (h.network === undefined || h.network === discoveryNetwork());
 }
 
@@ -321,6 +325,17 @@ async function fastestNode(fresh = false): Promise<MeasuredNode | null> {
 }
 
 /**
+ * Not remembered any longer when it names the ID of another node. Doesn't hold up
+ * the start: the client signs nothing for it, and {@link leaveRefusedNode} follows.
+ */
+function forgetIfWrong(url: string, h: { node_id?: string; network?: string }): void {
+  if (!h.node_id || !h.network) return;
+  void checkNodeIdentity(url, h.node_id, h.network).then(({ status }) => {
+    if (status === 'mismatch') removeKnownNode(url);
+  });
+}
+
+/**
  * The fastest of the nodes remembered from earlier sessions, without waiting for
  * the full search. Null on a first start, or when none answers in time.
  */
@@ -330,6 +345,7 @@ async function rememberedNode(): Promise<string | null> {
     .filter((u) => validateNodeUrl(u, { allowPrivateHosts: true }));
   return quickPick(urls, saved, async (url) => {
     const h = await new OgmaraClient({ nodeUrl: url, timeout: QUICK_LIMIT_MS }).health();
+    forgetIfWrong(url, h);
     return networkPinned() ? h.network === clientNetwork() : (h.network === undefined || h.network === discoveryNetwork());
   });
 }
@@ -419,6 +435,35 @@ let chosenByUser = false;
 /** The favourite that did not answer at the start, '' when there is none. */
 let missedFavorite = '';
 
+let leftAt = 0;
+/** Between two searches for another node: the socket reports a refused node again and again. */
+const LEAVE_EVERY_MS = 60_000;
+/** `refused`, the node in use, names the ID of another node: go to the fastest other one, whoever chose it. */
+export async function leaveRefusedNode(refused: string): Promise<void> {
+  // Before the network is known any network would be accepted; the socket reports again.
+  if (getCurrentNodeUrl() !== refused || !networkPinned() || Date.now() - leftAt < LEAVE_EVERY_MS) return;
+  leftAt = Date.now();
+  const best = await fastestNode(true).catch(() => null);
+  if (best && best.url !== refused && getCurrentNodeUrl() === refused) useNode(best.url);
+}
+
+/** Why a node chosen by the user can't be used, or null (also when it does not answer). */
+export async function wrongNodeText(url: string): Promise<string | null> {
+  try {
+    await new OgmaraClient({ nodeUrl: url, timeout: 3000 }).checkedHealth();
+  } catch (e) {
+    if (e instanceof NodeMismatchError) return t('node_wrong_id', { hosts: e.expected });
+  }
+  return null;
+}
+
+/** Switch without a reload, for a choice the app makes itself. */
+function useNode(url: string): void {
+  switchNodeSilent(url);
+  // Uploads depend on the node.
+  import('./media').then((m) => m.refreshMediaCapability()).catch(() => { /* non-critical */ });
+}
+
 /**
  * Look at all nodes again (registry, peers, remembered) and leave the current one
  * when another is clearly faster. Whether the node in use is now a fast one, or the
@@ -434,11 +479,7 @@ async function recheckNode(): Promise<boolean> {
   const best = favorite ? await favoriteNode(favorite) : await fastestNode(true).catch(() => null);
   // Set or changed by the user meanwhile: that choice stands.
   if (getDefaultNodeUrl() !== favorite || getCurrentNodeUrl() !== before) return true;
-  if (best && best.url !== before) {
-    switchNodeSilent(best.url);
-    // Uploads depend on the node.
-    import('./media').then((m) => m.refreshMediaCapability()).catch(() => { /* non-critical */ });
-  }
+  if (best && best.url !== before) useNode(best.url);
   return best !== null && (!!favorite || best.ping < SLOW_NODE_MS);
 }
 
@@ -543,7 +584,7 @@ async function searchNodes(): Promise<NodeWithPing[]> {
   );
   // No node that anchored lately answers: the older ones may still work.
   const older = await pingOlderNodes(scNodes, [...discovered, ...extraPings], ping, async (url) => {
-    const h = await withLimit(new OgmaraClient({ nodeUrl: url, timeout: 3000 }).health(), 3000, null);
+    const h = await withLimit(new OgmaraClient({ nodeUrl: url, timeout: 3000 }).checkedHealth(), CHECKED_LIMIT_MS, null);
     return h?.network === network;
   }, nowSecs);
 

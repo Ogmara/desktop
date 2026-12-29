@@ -108,6 +108,7 @@
   "node_pin_default": "Закрепить по умолчанию — всегда подключаться сюда первым",
   "node_unpin_default": "Открепить узел по умолчанию",
   "node_add_failed_invalid_url": "Неверный URL — должен быть http(s) и короче 256 символов.",
+  "node_wrong_id": "Этот узел использует ID другого узла ({{hosts}}). Его нельзя использовать.",
   "landing_connecting_title": "Подключение к сети…",
   "landing_connecting_sub": "Поиск доступного узла Ogmara.",
   "landing_no_node_title": "Нет подключения к узлу",

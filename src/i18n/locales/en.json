@@ -190,6 +190,7 @@
   "node_pin_default": "Pin as default — always connect here first",
   "node_unpin_default": "Clear pinned default",
   "node_add_failed_invalid_url": "Invalid URL — must be http(s) and under 256 characters.",
+  "node_wrong_id": "This node uses the ID of another node ({{hosts}}). It can't be used.",
   "landing_connecting_title": "Connecting to the network…",
   "landing_connecting_sub": "Looking for an available Ogmara node.",
   "landing_no_node_title": "No node connected",

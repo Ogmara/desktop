@@ -193,6 +193,7 @@
   "node_pin_default": "Fijar como predeterminado — conectar siempre aquí primero",
   "node_unpin_default": "Quitar nodo predeterminado fijado",
   "node_add_failed_invalid_url": "URL no válida — debe ser http(s) y de menos de 256 caracteres.",
+  "node_wrong_id": "Este nodo usa el ID de otro nodo ({{hosts}}). No se puede usar.",
   "landing_connecting_title": "Conectando a la red…",
   "landing_connecting_sub": "Buscando un nodo de Ogmara disponible.",
   "landing_no_node_title": "Ningún nodo conectado",

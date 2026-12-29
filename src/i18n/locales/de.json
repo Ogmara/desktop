@@ -193,6 +193,7 @@
   "node_pin_default": "Als Standard anheften — immer zuerst hierhin verbinden",
   "node_unpin_default": "Angeheftete Standard-Node lösen",
   "node_add_failed_invalid_url": "Ungültige URL — muss http(s) und unter 256 Zeichen sein.",
+  "node_wrong_id": "Dieser Node verwendet die ID eines anderen Nodes ({{hosts}}). Er kann nicht benutzt werden.",
   "landing_connecting_title": "Verbinde mit dem Netzwerk…",
   "landing_connecting_sub": "Suche nach einem verfügbaren Ogmara-Knoten.",
   "landing_no_node_title": "Kein Knoten verbunden",

@@ -193,6 +193,7 @@
   "node_pin_default": "デフォルトとして固定 — 常に最初にここへ接続",
   "node_unpin_default": "デフォルトノードの固定を解除",
   "node_add_failed_invalid_url": "無効な URL — http(s) かつ 256 文字未満である必要があります。",
+  "node_wrong_id": "このノードは別のノード（{{hosts}}）の ID を使用しています。このノードは使用できません。",
   "landing_connecting_title": "ネットワークに接続中…",
   "landing_connecting_sub": "利用可能な Ogmara ノードを探しています。",
   "landing_no_node_title": "ノードに接続されていません",

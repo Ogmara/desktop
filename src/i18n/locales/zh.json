@@ -193,6 +193,7 @@
   "node_pin_default": "固定为默认 — 始终优先连接此节点",
   "node_unpin_default": "取消固定默认节点",
   "node_add_failed_invalid_url": "URL 无效 — 必须为 http(s) 且少于 256 个字符。",
+  "node_wrong_id": "此节点使用了另一个节点（{{hosts}}）的 ID，无法使用。",
   "landing_connecting_title": "正在连接网络…",
   "landing_connecting_sub": "正在查找可用的 Ogmara 节点。",
   "landing_no_node_title": "未连接节点",

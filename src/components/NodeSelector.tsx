@@ -12,6 +12,7 @@ import {
   getAvailableNodes,
   switchNode,
   removeKnownNode,
+  wrongNodeText,
   getKnownNodes,
   getDefaultNodeUrl,
   setDefaultNodeUrl,
@@ -66,9 +67,24 @@ export const NodeSelector: Component = () => {
   );
   const networkOf = (url: string) => networks.latest?.[url];
 
-  const handleSelect = (url: string) => {
+  /** Counts the choices, so that of two quick clicks the last one counts. */
+  let choice = 0;
+  const [checking, setChecking] = createSignal('');
+  /** False when the app stays on its node. */
+  const handleSelect = async (url: string): Promise<boolean> => {
+    const mine = ++choice;
+    setAddError('');
+    setChecking(url);
+    const wrong = await wrongNodeText(url);
+    if (mine !== choice) return false; // another click, or the list was closed
+    setChecking('');
+    if (wrong) {
+      setAddError(wrong);
+      return false;
+    }
     switchNode(url); // updates activeNodeUrl via switchNodeSilent, then reloads
     setOpen(false);
+    return true;
   };
 
   const handleRefresh = () => {
@@ -88,8 +104,12 @@ export const NodeSelector: Component = () => {
   const tryAddManual = async () => {
     const raw = manualUrl().trim();
     if (!raw) return;
+    const mine = ++choice; // a later click in the list wins
+    const fail = (text: string) => { if (mine === choice) setAddError(text); };
     setAddError('');
+    setChecking('');
     setAdding(true);
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
     try {
       // Normalize: strip trailing slash + auto-prefix http:// for
       // bare host:port input.
@@ -100,7 +120,7 @@ export const NodeSelector: Component = () => {
 
       // SSRF guard check (LAN allowed on desktop).
       if (!validateNodeUrl(url, { allowPrivateHosts: true })) {
-        setAddError(
+        fail(
           t('node_add_failed_invalid_url') ||
             `Invalid URL: ${url}. Must be http(s) and under 256 chars.`,
         );
@@ -109,12 +129,11 @@ export const NodeSelector: Component = () => {
 
       // Raw fetch — capture the actual error class.
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 5000);
+      timeoutId = setTimeout(() => controller.abort(), 5000);
       let resp: Response;
       try {
         resp = await fetch(`${url}/api/v1/health`, { signal: controller.signal });
       } catch (e: any) {
-        clearTimeout(timeoutId);
         // Fetch threw — DNS / network / TLS / CORS-without-headers.
         const msg = e?.message || String(e);
         // The two most common Tauri/WebKit cases get specific hints.
@@ -126,33 +145,32 @@ export const NodeSelector: Component = () => {
         } else if (/Failed to fetch|NetworkError|name not resolved|getaddrinfo/i.test(msg)) {
           hint = ` Network / DNS error. From this machine, can you \`curl ${url}/api/v1/health\`? If yes but the app can't, it's probably a webview DNS scope issue.`;
         }
-        setAddError(`Fetch failed: ${msg}.${hint}`);
+        fail(`Fetch failed: ${msg}.${hint}`);
         return;
       }
-      clearTimeout(timeoutId);
 
       if (!resp.ok) {
-        setAddError(`Node returned HTTP ${resp.status} for /api/v1/health. The URL is probably not an Ogmara L2 node.`);
+        fail(`Node returned HTTP ${resp.status} for /api/v1/health. The URL is probably not an Ogmara L2 node.`);
         return;
       }
       let body: any;
       try {
         body = await resp.json();
       } catch (e: any) {
-        setAddError(`Response wasn't JSON — that URL doesn't look like an L2 node /api/v1/health endpoint.`);
+        fail(`Response wasn't JSON — that URL doesn't look like an L2 node /api/v1/health endpoint.`);
         return;
       }
       if (!body || typeof body.version !== 'string') {
-        setAddError(`Response had no \`version\` field — that URL doesn't look like an L2 node.`);
+        fail(`Response had no \`version\` field — that URL doesn't look like an L2 node.`);
         return;
       }
 
       // All good — commit.
-      handleSelect(url);
-      setManualUrl('');
+      if (mine === choice && (await handleSelect(url))) setManualUrl('');
     } catch (e: any) {
-      setAddError(`Unexpected error: ${e?.message || String(e)}`);
+      fail(`Unexpected error: ${e?.message || String(e)}`);
     } finally {
+      clearTimeout(timeoutId); // only now: the body may never arrive
       setAdding(false);
     }
   };
@@ -181,6 +199,10 @@ export const NodeSelector: Component = () => {
         const willOpen = !open();
         if (willOpen) handleRefresh(); // first, so the labels are asked once, for the new list
         setOpen(willOpen);
+        if (!willOpen) {
+          choice++;
+          setChecking('');
+        }
       }}>
         <span class="node-dot" />
         <span class="node-url">{currentUrl().replace(/^https?:\/\//, '')}</span>
@@ -255,6 +277,8 @@ export const NodeSelector: Component = () => {
                     </button>
                     <button
                       class="node-option"
+                      aria-busy={checking() === node.url}
+                      style={{ opacity: checking() === node.url ? 0.5 : 1 }}
                       onClick={() => handleSelect(node.url)}
                     >
                       <span class="node-option-left">

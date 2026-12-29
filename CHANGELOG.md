@@ -5,6 +5,15 @@ All notable changes to the Ogmara desktop app will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.92.3] - 2026-12-29
+
+### Security
+
+- **A node can no longer obtain a login for another node** (`@ogmara/sdk` 0.78.0). The app signs its logins for one node
+  and took that node's ID from the node itself. A hostile node could name another one and use the login there. The ID is
+  now checked in the on-chain registry before anything is signed. The app does not choose a node that names another
+  node's ID, leaves one in use for the fastest other node, and says why it can't be used when you pick or add it in the node list.
+
 ## [1.92.2] - 2026-12-28
 
 ### Changed
