@@ -233,6 +233,7 @@
   "media_uploading": "上传中...",
   "media_too_large": "文件太大（最大10 MB）",
   "media_upload_failed": "上传失败",
+  "media_metadata_failed": "未发送：无法移除此文件中的隐私数据（地点、时间、相机）。文件已损坏或格式不受支持。请尝试使用 JPEG、PNG 或 MP4。",
   "media_hint": "图片、视频、音频、PDF、文本 — 最大10 MB",
   "media_node_no_upload": "此节点不支持上传",
   "media_node_no_upload_hint": "此节点不托管文件。请切换到支持媒体的节点以上传或查看图片。",

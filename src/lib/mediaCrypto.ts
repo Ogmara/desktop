@@ -20,7 +20,7 @@
  * `index.tsx`); that is handled by `uploadMedia(..., { encrypted: true })`.
  */
 
-import { encryptFile, encryptThumbnail, decryptMedia, type MediaDescriptor } from '@ogmara/sdk';
+import { encryptFile, encryptThumbnail, decryptMedia, stripMediaMetadata, type MediaDescriptor } from '@ogmara/sdk';
 import { getClient } from './api';
 
 /**
@@ -48,7 +48,9 @@ const THUMB_MAX = 320;
  */
 export async function encryptAndUploadFile(file: File): Promise<MediaDescriptor> {
   const client = getClient();
-  const bytes = new Uint8Array(await file.arrayBuffer());
+  // Private photo data (place, time, device) goes first: every recipient can
+  // decrypt the file, and the node can't clean it.
+  const bytes = stripMediaMetadata(new Uint8Array(await file.arrayBuffer()));
   const { cipher, key, nonce } = encryptFile(bytes);
   // Upload the opaque ciphertext. `undefined` filename — the real name is hidden
   // inside the descriptor; the node must not learn it.
@@ -56,7 +58,7 @@ export async function encryptAndUploadFile(file: File): Promise<MediaDescriptor>
 
   const desc: MediaDescriptor = {
     cid: up.cid,
-    size: file.size,
+    size: bytes.length,
     mime: file.type || 'application/octet-stream',
     name: file.name || undefined,
     key,

@@ -233,6 +233,7 @@
   "media_uploading": "Subiendo...",
   "media_too_large": "Archivo demasiado grande (máx. 10 MB)",
   "media_upload_failed": "Error al subir",
+  "media_metadata_failed": "No enviado: no se pudieron eliminar los datos privados (lugar, hora, cámara) de este archivo. Está dañado o su formato no es compatible. Prueba con JPEG, PNG o MP4.",
   "media_hint": "Imágenes, video, audio, PDF, texto — máx. 10 MB",
   "media_node_no_upload": "Subidas no disponibles en este nodo",
   "media_node_no_upload_hint": "Este nodo no aloja archivos. Cambia a un nodo con soporte multimedia para subir o ver imágenes.",

@@ -12,6 +12,7 @@ import { getClient } from '../lib/api';
 import { mediaUploadsAvailable } from '../lib/media';
 import { safeAttachmentName } from '../lib/payload';
 import { encryptAndUploadFile } from '../lib/mediaCrypto';
+import { uploadErrorText } from '../lib/uploadError';
 
 /**
  * Attachment data returned after a successful upload.
@@ -119,13 +120,13 @@ export const MediaUpload: Component<{
         props.onAttach({
           cid: result.cid,
           mime_type: file.type || 'application/octet-stream',
-          size_bytes: file.size,
+          size_bytes: result.size || file.size, // smaller once private data is removed
           filename: file.name,
           thumbnail_cid: result.thumbnail_cid,
         });
       }
     } catch (e: any) {
-      setUploadError(e?.message || t('media_upload_failed'));
+      setUploadError(uploadErrorText(e));
     } finally {
       setUploading(false);
     }

@@ -41,6 +41,7 @@ import {
 import { isInviteGatedChannel } from '../lib/privateInvite';
 import { isAccountChange } from '../lib/routeCarryover';
 import { NodeSelector } from '../components/NodeSelector';
+import { uploadErrorText } from '../lib/uploadError';
 
 /** Convert a msg_id (hex string, byte array, or Uint8Array) to a consistent hex string. */
 function msgIdToHex(msgId: unknown): string {
@@ -1862,12 +1863,12 @@ export const ChatView: Component<ChatViewProps> = (props) => {
         const result = await getClient().uploadMedia(file, filename || file.name);
         setAttachments((prev) => [...prev, {
           cid: result.cid, mime_type: file.type || 'application/octet-stream',
-          size_bytes: file.size, filename: filename || file.name,
+          size_bytes: result.size || file.size, filename: filename || file.name,
           thumbnail_cid: result.thumbnail_cid,
         }]);
       }
     } catch (err: any) {
-      setSendError(err?.message || t('media_upload_failed'));
+      setSendError(uploadErrorText(err));
       setTimeout(() => setSendError(null), 6000);
     }
   };

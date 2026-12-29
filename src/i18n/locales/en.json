@@ -230,6 +230,7 @@
   "media_uploading": "Uploading...",
   "media_too_large": "File too large (max 10 MB)",
   "media_upload_failed": "Upload failed",
+  "media_metadata_failed": "Not sent: the private data (place, time, camera) in this file could not be removed. The file is damaged or its format is not supported. Try it as JPEG, PNG or MP4.",
   "media_hint": "Images, video, audio, PDF, text — max 10 MB",
   "media_node_no_upload": "Uploads unavailable on this node",
   "media_node_no_upload_hint": "This node doesn't host files. Switch to a node with media support to upload or view images.",

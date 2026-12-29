@@ -233,6 +233,7 @@
   "media_uploading": "アップロード中...",
   "media_too_large": "ファイルが大きすぎます（最大10 MB）",
   "media_upload_failed": "アップロード失敗",
+  "media_metadata_failed": "送信されませんでした。このファイルの個人情報(場所、日時、カメラ)を削除できませんでした。ファイルが破損しているか、対応していない形式です。JPEG、PNG、MP4 でお試しください。",
   "media_hint": "画像、動画、音声、PDF、テキスト — 最大10 MB",
   "media_node_no_upload": "このノードではアップロードできません",
   "media_node_no_upload_hint": "このノードはファイルをホストしません。画像のアップロードや表示には、メディア対応のノードに切り替えてください。",

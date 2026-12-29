@@ -233,6 +233,7 @@
   "media_uploading": "Wird hochgeladen...",
   "media_too_large": "Datei zu groß (max. 10 MB)",
   "media_upload_failed": "Upload fehlgeschlagen",
+  "media_metadata_failed": "Nicht gesendet: Die privaten Daten (Ort, Zeit, Kamera) in dieser Datei ließen sich nicht entfernen. Die Datei ist beschädigt oder ihr Format wird nicht unterstützt. Versuche es als JPEG, PNG oder MP4.",
   "media_hint": "Bilder, Video, Audio, PDF, Text — max. 10 MB",
   "media_node_no_upload": "Uploads auf diesem Node nicht verfügbar",
   "media_node_no_upload_hint": "Dieser Node speichert keine Dateien. Wechsle zu einem Node mit Medienunterstützung, um Bilder hochzuladen oder anzusehen.",

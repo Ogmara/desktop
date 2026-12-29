@@ -19,6 +19,7 @@ import { confirmDialog } from '../components/Dialogs';
 import { buildEncryptedDm, buildEncryptedDmEditEnvelope, decryptDmMessage, coverPeerDevices, type DmDisplay, dmDevicesNeedingUpdate } from '../lib/dmCrypto';
 import { encryptAndUploadFile, revokePreviewUrls } from '../lib/mediaCrypto';
 import { resolveProfile, type CachedProfile } from '../lib/profile';
+import { uploadErrorText } from '../lib/uploadError';
 
 interface DmConversationProps {
   peerAddress: string;
@@ -405,7 +406,7 @@ export const DmConversationView: Component<DmConversationProps> = (props) => {
         filename: desc.name, descriptor: desc, previewUrl: URL.createObjectURL(file),
       }]);
     } catch (err: any) {
-      setSendError(err?.message || t('media_upload_failed'));
+      setSendError(uploadErrorText(err));
       setTimeout(() => setSendError(null), 6000);
     }
   };

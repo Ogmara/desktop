@@ -14,6 +14,7 @@ import { RegistrationCostPanel } from '../components/RegistrationCostPanel';
 import { navigate, goBack } from '../lib/router';
 import { FormattedText } from '../components/FormattedText';
 import { getPayloadContent } from '../lib/payload';
+import { uploadErrorText } from '../lib/uploadError';
 
 /** Render bio text with URLs as clickable links. */
 const URL_RE = /(https?:\/\/[^\s<]+)/g;
@@ -203,7 +204,7 @@ export const UserProfileView: Component<UserProfileProps> = (props) => {
             setOwnAvatar(result.cid, dataUrl);
           } catch { /* caching is best-effort */ }
         } catch (uploadErr: any) {
-          throw new Error(`Avatar upload failed: ${uploadErr?.message || 'unknown error'}`);
+          throw new Error(uploadErrorText(uploadErr));
         }
       }
 
