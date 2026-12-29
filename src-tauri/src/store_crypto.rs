@@ -376,15 +376,17 @@ mod tests {
         assert_eq!(machine_id(), read_machine_id());
     }
 
+    /// One folder per call. Not by the clock: macOS counts microseconds, so two
+    /// tests at the same moment shared a folder and saw each other's sidecar.
     fn tmp() -> std::path::PathBuf {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let d = std::env::temp_dir().join(format!(
             "ogmara-sc-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
+        // Left over from an earlier process with the same number.
+        let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d.join(".secure-store.json")
     }
