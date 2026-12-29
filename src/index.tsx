@@ -12,6 +12,7 @@ import { migrateVaultMarkers } from './lib/vaultMarkers';
 import { getSetting } from './lib/settings';
 import { installNetworkActivityTracker } from './lib/network-activity';
 import { isNoRedirect } from './lib/epochPeers';
+import { openExternal } from './lib/open-external';
 // Side-effect import: registers the E2E key-recovery vault (P3) backup/restore hooks
 // into the DM + channel key caches.
 import { onVaultNetworkPinned } from './lib/keyVault';
@@ -173,6 +174,21 @@ document.addEventListener('contextmenu', (e) => {
   if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) return;
   e.preventDefault();
 });
+
+// Links open in the system browser, never in the app window (src-tauri/src/navigation.rs refuses
+// that too). A middle click has no `click` event, so the links' own handlers don't see it. On
+// `window`, so that those handlers run first.
+for (const type of ['click', 'auxclick'] as const) {
+  window.addEventListener(type, (e) => {
+    const link = (e.target as Element | null)?.closest?.('a[href]') as HTMLAnchorElement | null;
+    if (!link || e.defaultPrevented || e.button > 1) return;
+    const external = /^https?:$/.test(link.protocol) && link.origin !== window.location.origin;
+    // The app's own links work as usual, but only on a normal click.
+    if (type === 'click' && !external) return;
+    e.preventDefault();
+    if (external) openExternal(link.href);
+  });
+}
 
 const root = document.getElementById('root');
 if (root) {

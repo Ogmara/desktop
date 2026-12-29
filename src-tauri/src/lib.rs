@@ -8,6 +8,9 @@
 //! credential store — see `store_crypto` for why, and for exactly what that
 //! does and does not protect against.
 
+#[cfg(target_os = "linux")]
+mod linux;
+mod navigation;
 mod store_crypto;
 
 use std::collections::HashMap;
@@ -855,7 +858,7 @@ fn open_url(url: String) -> Result<(), String> {
     }
 
     #[cfg(target_os = "linux")]
-    let result = std::process::Command::new("xdg-open").arg(&url).spawn();
+    let result = linux::system_command("xdg-open").arg(&url).spawn();
 
     #[cfg(target_os = "macos")]
     let result = std::process::Command::new("open").arg(&url).spawn();
@@ -865,6 +868,16 @@ fn open_url(url: String) -> Result<(), String> {
 
     result.map_err(|e| format!("failed to open URL: {}", e))?;
     Ok(())
+}
+
+/// Tauri command: whether videos may play inside the page. False after the page process
+/// died, see `linux::recover_page`.
+#[tauri::command]
+fn inline_video_allowed() -> bool {
+    #[cfg(target_os = "linux")]
+    return linux::inline_video_allowed();
+    #[cfg(not(target_os = "linux"))]
+    true
 }
 
 /// Tauri command: open a media URL in an external video player.
@@ -932,7 +945,7 @@ fn open_media_external(url: String) -> Result<(), String> {
             // `.spawn()` checks PATH for the binary; missing binaries
             // return Err("No such file or directory"). Successful spawn
             // means the process is launching — we don't wait for it.
-            if std::process::Command::new(player).arg(&url).spawn().is_ok() {
+            if linux::system_command(player).arg(&url).spawn().is_ok() {
                 return Ok(());
             }
         }
@@ -1013,6 +1026,105 @@ async fn save_export_file(
             Ok(true)
         }
         None => Ok(false),
+    }
+}
+
+/// Tauri command: show a native save dialog and write a decrypted file.
+///
+/// The bytes are the raw request body and the suggested name is in the
+/// percent-encoded `x-filename` header. WebKitGTK refuses downloads of `blob:`
+/// URLs, so without this a decrypted file can't leave the app.
+#[tauri::command]
+async fn save_decrypted_file(
+    app: tauri::AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<bool, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let content: Vec<u8> = match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
+        // Tauri's second way, used once its first one has failed.
+        tauri::ipc::InvokeBody::Json(serde_json::Value::Array(bytes)) => bytes
+            .iter()
+            .map(|b| b.as_u64().and_then(|b| u8::try_from(b).ok()))
+            .collect::<Option<_>>()
+            .ok_or("expected bytes")?,
+        _ => return Err("expected the file as bytes".into()),
+    };
+    let name = request.headers().get("x-filename").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let name = suggested_file_name(name);
+    tokio::task::spawn_blocking(move || {
+        let Some(path) = app.dialog().file().set_file_name(&name).blocking_save_file() else {
+            return Ok(false);
+        };
+        let path = path.as_path().ok_or("Invalid path")?;
+        std::fs::write(path, &content).map_err(|e| format!("Failed to write file: {e}"))?;
+        mark_as_downloaded(path);
+        Ok(true)
+    })
+    .await
+    .map_err(|e| format!("Dialog error: {e}"))?
+}
+
+/// Tell the system that a file came from someone else, so that it warns before running
+/// it, as after a download in a browser. Not every drive can store this.
+fn mark_as_downloaded(path: &std::path::Path) {
+    #[cfg(target_os = "windows")]
+    {
+        let mut stream = path.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        let _ = std::fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let _ = std::process::Command::new("/usr/bin/xattr")
+            .args(["-w", "com.apple.quarantine", &format!("0081;{now:x};Ogmara;")])
+            .arg(path)
+            .status();
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let _ = path;
+}
+
+/// The name shown in the save dialog, from a percent-encoded name the sender chose:
+/// no folders, no control characters, not hidden. A long name keeps its real ending,
+/// so that a program can't pass as a picture.
+fn suggested_file_name(encoded: &str) -> String {
+    let bytes = encoded.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = (bytes[i] == b'%')
+            .then(|| encoded.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok()))
+            .flatten();
+        decoded.push(hex.unwrap_or(bytes[i]));
+        i += if hex.is_some() { 3 } else { 1 };
+    }
+    // 255 bytes is the most a file name may have; the dialog may add to it.
+    const MAX_STEM: usize = 180;
+    const MAX_ENDING: usize = 24;
+    let name: String = String::from_utf8_lossy(&decoded)
+        .chars()
+        .map(|c| if c.is_control() || r#"/\:*?"<>|%"#.contains(c) { '_' } else { c })
+        .collect();
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name = name.trim_matches(|c: char| c == '.' || c == ' ');
+    let (stem, ending) = match name.rsplit_once('.') {
+        Some((stem, ending)) if ending.len() <= MAX_ENDING => (stem, Some(ending)),
+        _ => (name, None),
+    };
+    let mut end = stem.len().min(MAX_STEM);
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    let stem = stem[..end].trim_end_matches(['.', ' ']);
+    match (stem, ending) {
+        ("", None) => "file".into(),
+        (stem, None) => stem.into(),
+        (stem, Some(ending)) => format!("{stem}.{ending}"),
     }
 }
 
@@ -1195,13 +1307,15 @@ pub fn run() {
     let app_data_dir = dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("org.ogmara.desktop");
+    #[cfg(target_os = "linux")]
+    linux::separate_media_registry(&app_data_dir);
     let secure_store = SecureFileStore::new(app_data_dir);
 
     tauri::Builder::default()
         .manage(SavedPosition(Mutex::new(None)))
         .manage(secure_store)
+        .plugin(navigation::guard())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
@@ -1231,7 +1345,9 @@ pub fn run() {
             secure_store_wipe_vault,
             open_url,
             open_media_external,
+            inline_video_allowed,
             save_export_file,
+            save_decrypted_file,
             fetch_and_save,
             update_tray_badge,
         ])
@@ -1275,6 +1391,8 @@ pub fn run() {
 
             // Intercept window close → save position + hide to tray instead of quitting
             if let Some(window) = app.get_webview_window("main") {
+                #[cfg(target_os = "linux")]
+                linux::recover_page(&window)?;
                 let window_clone = window.clone();
                 window.on_window_event(move |event| {
                     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -1311,6 +1429,21 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suggested_names_stay_in_the_chosen_folder() {
+        assert_eq!(suggested_file_name("Urlaub%20%C3%BC.mp4"), "Urlaub ü.mp4");
+        assert_eq!(suggested_file_name("..%2F..%2F.bashrc"), "_.._.bashrc");
+        assert_eq!(suggested_file_name("a%0Ab%5Cc.txt"), "a_b_c.txt");
+        assert_eq!(suggested_file_name("100%.txt"), "100_.txt");
+        assert_eq!(suggested_file_name("%é"), "_é");
+        let hidden = format!("photo.exe{}.jpg", " ".repeat(300));
+        assert_eq!(suggested_file_name(&hidden), "photo.exe.jpg");
+        assert_eq!(suggested_file_name(&format!("{}.exe", "a".repeat(400))), format!("{}.exe", "a".repeat(180)));
+        assert_eq!(suggested_file_name(&"漢".repeat(400)), "漢".repeat(60));
+        assert_eq!(suggested_file_name("..."), "file");
+        assert_eq!(suggested_file_name(""), "file");
+    }
     use std::collections::HashMap;
 
     const A: &str = "klv1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaqqqqqq";

@@ -96,14 +96,18 @@ external-player button, see [TROUBLESHOOTING](#troubleshooting) below.
 
 #### AppImage / manual binaries
 
-AppImages don't bundle GStreamer plugins by default — they rely on the
-host system's `/usr/lib`. The same plugin packages as above must be
-installed on the host. If video playback still fails inside the
-AppImage but works in a normal Firefox/Chromium on the same machine,
-WebKitGTK is the limiting factor; you can either install the
-distro's webkit-gtk codec extras (some distros split them) or use the
-"Open externally" button which hands the file to the system's default
-video player (mpv, vlc, etc.).
+The AppImage contains the GStreamer plugins it needs and does not use the
+ones of the host. Without them, WebKitGTK's page process crashes as soon as
+a page contains a video. To build an AppImage, install the packages listed
+under "Install Linux dependencies" in `.github/workflows/build.yml`, then:
+
+```bash
+./scripts/collect-gst-plugins.sh /tmp/gst-plugins
+GSTREAMER_PLUGINS_DIR=/tmp/gst-plugins npx tauri build --bundles appimage
+./scripts/fix-appimage.sh src-tauri/target/release/bundle/appimage/*.AppImage
+```
+
+A binary you run without the AppImage uses the plugins of the host.
 
 #### Troubleshooting
 

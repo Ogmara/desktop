@@ -12,12 +12,13 @@
  * key, blob hosted on a node we can't reach, AEAD failure).
  */
 
-import { Component, Show, createResource } from 'solid-js';
+import { Component, Show, createResource, createSignal } from 'solid-js';
 import type { MediaDescriptor } from '@ogmara/sdk';
 import { t } from '../i18n/init';
 import { decryptMediaToUrl } from '../lib/mediaCrypto';
 import { MediaImage } from './MediaImage';
 import { VideoAttachment } from './VideoAttachment';
+import { saveBlobUrl } from '../lib/saveFile';
 import { stripBidi } from '../lib/sanitize';
 
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml'];
@@ -64,6 +65,22 @@ export const EncryptedMedia: Component<{
   // Only a FULL-blob failure is terminal (a thumbnail miss falls back to the full blob).
   const failed = () => !!fullUrl.error && !safeFull() && !(isImage() && !!safeThumb());
 
+  const [saving, setSaving] = createSignal(false);
+  const [saveError, setSaveError] = createSignal('');
+  const save = async () => {
+    const url = safeFull();
+    if (!url || saving()) return;
+    setSaving(true);
+    setSaveError('');
+    try {
+      await saveBlobUrl(url, safeName());
+    } catch (e: any) {
+      setSaveError(e?.message || String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <Show
       when={!failed()}
@@ -87,20 +104,20 @@ export const EncryptedMedia: Component<{
             <Show
               when={isVideo()}
               fallback={
-                <a
-                  class="msg-file"
-                  href={safeFull()}
-                  download={safeName()}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  📎 {safeName()}
-                </a>
+                <span>
+                  {/* No link: a middle click on one would open the sender's file in the app window. */}
+                  <button class="msg-file enc-media-save" type="button" disabled={saving()} onClick={save}>
+                    📎 {safeName()}
+                  </button>
+                  <Show when={saveError()}>
+                    <span class="enc-media-error">{saveError()}</span>
+                  </Show>
+                </span>
               }
             >
               <VideoAttachment
                 src={safeFull()!}
-                filename={props.media.name}
+                filename={props.media.name || `video.${props.media.mime.slice('video/'.length)}`}
                 videoClass="msg-video"
                 fallbackClass="msg-file"
               />
@@ -116,6 +133,8 @@ export const EncryptedMedia: Component<{
         </Show>
       </Show>
       <style>{`
+        .enc-media-save { border: none; font: inherit; text-align: left; cursor: pointer; }
+        .enc-media-error { display: block; font-size: var(--font-size-xs); color: var(--color-error); }
         .enc-media-loading, .enc-media-fallback {
           display: inline-flex;
           align-items: center;

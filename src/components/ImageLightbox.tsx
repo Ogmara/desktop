@@ -11,6 +11,8 @@
  */
 import { Component, Show, createSignal, createEffect, onCleanup } from 'solid-js';
 import { t } from '../i18n/init';
+import { openExternal } from '../lib/open-external';
+import { saveBlobUrl } from '../lib/saveFile';
 
 interface LightboxState {
   url: string;
@@ -58,20 +60,10 @@ async function downloadCurrent(): Promise<void> {
   const s = state();
   if (!s) return;
   try {
-    const resp = await fetch(s.url);
-    const blob = await resp.blob();
-    const objectUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = objectUrl;
-    a.download = s.name || 'image';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(objectUrl);
-  } catch {
-    // Best-effort fallback — opens the raw URL so the user can still save it
-    // manually (e.g. via the webview's context menu).
-    window.open(s.url, '_blank', 'noopener,noreferrer');
+    await saveBlobUrl(s.url, s.name || 'image');
+  } catch (e) {
+    console.error('[lightbox] save failed:', e);
+    openExternal(s.url); // does nothing for a decrypted image, which no other program can open
   }
 }
 

@@ -59,7 +59,16 @@ jobs:
             libwebkit2gtk-4.1-dev \
             libappindicator3-dev \
             librsvg2-dev \
-            patchelf
+            patchelf \
+            gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad \
+            gstreamer1.0-libav \
+            gstreamer1.0-gl \
+            gstreamer1.0-pulseaudio \
+            gstreamer1.0-alsa
+          ./scripts/collect-gst-plugins.sh "$RUNNER_TEMP/gst-plugins"
+          echo "GSTREAMER_PLUGINS_DIR=$RUNNER_TEMP/gst-plugins" >> "$GITHUB_ENV"
 
       # Clone and build the SDK (not published to npm, referenced as file:../sdk-js)
       - name: Clone and build SDK
@@ -114,7 +123,7 @@ jobs:
         with:
           args: --target ${{ matrix.target }}
 
-      - name: Take the outdated libwayland-client out of the AppImage
+      - name: Take the outdated libwayland-client out of the AppImage, check the video plugins
         if: matrix.label == 'linux'
         run: ./scripts/fix-appimage.sh src-tauri/target/${{ matrix.target }}/release/bundle/appimage/*.AppImage
 

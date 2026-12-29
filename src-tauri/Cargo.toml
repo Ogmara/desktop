@@ -1,6 +1,6 @@
 [package]
 name = "ogmara-desktop"
-version = "1.93.0"
+version = "1.93.1"
 edition = "2021"
 authors = ["Ogmara Contributors"]
 license = "MIT"
@@ -17,7 +17,6 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-notification = "2"
-tauri-plugin-shell = "2"
 tauri-plugin-window-state = "2"
 # `unsafe-headers`: lets a request pass `Origin: ""` to send no Origin header.
 # api.bitcoin.me (wallet prices) answers 403 to any foreign Origin, including
@@ -38,6 +37,10 @@ sha2 = "0.11"
 hkdf = "0.13"
 getrandom = "0.4"
 zeroize = "1.9"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Notices when the page process dies. The same version as Tauri's (wry).
+webkit2gtk = "2.0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # Reads the machine id without starting a process. Already in the tree (hyper-util).

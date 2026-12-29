@@ -23,6 +23,9 @@
 import { Component, createSignal, createEffect, on, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { stripBidi } from '../lib/sanitize';
+import { inlineVideoAllowed } from '../lib/inlineVideo';
+import { openExternal as openInBrowser } from '../lib/open-external';
+import { saveBlobUrl } from '../lib/saveFile';
 import { t } from '../i18n/init';
 
 interface VideoAttachmentProps {
@@ -68,9 +71,21 @@ export const VideoAttachment: Component<VideoAttachmentProps> = (props) => {
     }
   };
 
+  const download = async (e: Event) => {
+    e.preventDefault();
+    setOpenError('');
+    if (!props.src.startsWith('blob:')) return openInBrowser(props.src);
+    try {
+      await saveBlobUrl(props.src, safeName());
+    } catch (err: any) {
+      setOpenError(err?.message || String(err));
+    }
+  };
+
   return (
+    <Show when={inlineVideoAllowed() !== undefined}>
     <Show
-      when={!failed()}
+      when={!failed() && inlineVideoAllowed()}
       fallback={
         <div class={`video-fallback ${props.fallbackClass || ''}`}>
           <span class="video-fallback-label">
@@ -80,20 +95,21 @@ export const VideoAttachment: Component<VideoAttachmentProps> = (props) => {
             {t('video_codec_missing') || 'Inline playback unavailable on this system.'}
           </span>
           <div class="video-fallback-actions">
-            <button
-              class="video-fallback-btn"
-              type="button"
-              onClick={openExternal}
-              title={t('video_open_external_hint') || 'Open in your system video player'}
-            >
-              ▶ {t('video_open_external') || 'Open externally'}
-            </button>
+            {/* A decrypted video lives only in this page; no other program can open its URL. */}
+            <Show when={!props.src.startsWith('blob:')}>
+              <button
+                class="video-fallback-btn"
+                type="button"
+                onClick={openExternal}
+                title={t('video_open_external_hint') || 'Open in your system video player'}
+              >
+                ▶ {t('video_open_external') || 'Open externally'}
+              </button>
+            </Show>
             <a
               class="video-fallback-btn video-fallback-link"
               href={props.src}
-              target="_blank"
-              rel="noopener noreferrer"
-              download={safeName() || undefined}
+              onClick={download}
             >
               ⬇ {t('video_download') || 'Download'}
             </a>
@@ -181,6 +197,7 @@ export const VideoAttachment: Component<VideoAttachmentProps> = (props) => {
           {safeName() || 'video'}
         </a>
       </video>
+    </Show>
     </Show>
   );
 };

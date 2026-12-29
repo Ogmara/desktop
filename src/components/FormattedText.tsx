@@ -149,7 +149,7 @@ export const FormattedText: Component<Props> = (props) => {
                   href={seg.url}
                   class="msg-link"
                   onClick={(e) => {
-                    // `target="_blank"` and the shell plugin are both inert on
+                    // `target="_blank"` is inert on
                     // Linux/webkit2gtk — route through the xdg-open command.
                     e.preventDefault();
                     openExternal(seg.url);

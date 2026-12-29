@@ -5,6 +5,37 @@ All notable changes to the Ogmara desktop app will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.93.1] - 2026-12-29
+
+### Security
+
+- **A website could take over the app window and read the wallet key.** On Linux, a middle click on a link in a message
+  opened the page inside the app window, where it had access to the app's own functions, including the key store. The
+  window now loads nothing but the app, and links always open in the system browser.
+  - Affected: 1.55.0 to 1.93.0 on Linux. Windows and macOS were not tested. **Please update.**
+  - With a PIN the key was encrypted, but a short PIN can be guessed. If a website ever opened inside the app window,
+    move your funds to a new wallet.
+- The unused shell plugin is gone, so the app's page has one way less to start other programs.
+
+### Fixed
+
+- **Linux: the AppImage crashed when a chat or news post contained a video.** The window kept its last picture and turned
+  gray once it was redrawn, for example after it was minimised. The AppImage had no media plugins, and the page process
+  ends without them. It now contains them, so videos play inside the app: H.264, H.265, VP8/VP9 and AV1. The file is larger.
+- Linux: if the page process ends anyway, the app loads the page again instead of staying empty. Videos then have a
+  download link until the next start, so that the same video can't cause it again.
+- Linux: links and external video players opened from the AppImage no longer load the AppImage's older libraries, which
+  could keep them from starting.
+- Encrypted files and videos can be saved. On Linux, clicking them did nothing. A save dialog now opens.
+- Links to files on nodes without https open. Clicking them did nothing.
+- Pictures can be saved from the full-size view on Linux.
+- Encrypted videos that can't be played no longer offer "Open externally", which never worked for them.
+
+### Changed
+
+- The AppImage lists the libraries it contains, with their licences and source code (FFmpeg is under the GPL).
+- The `.deb` package installs the GStreamer plugins it needs, and recommends `gstreamer1.0-libav` for H.264 videos.
+
 ## [1.93.0] - 2026-12-29
 
 ### Security

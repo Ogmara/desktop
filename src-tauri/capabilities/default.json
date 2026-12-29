@@ -19,7 +19,6 @@
     "notification:allow-is-permission-granted",
     "notification:allow-request-permission",
     "notification:allow-notify",
-    "shell:allow-open",
     "clipboard-manager:allow-read-image",
     "clipboard-manager:allow-read-text",
     "dialog:allow-save",

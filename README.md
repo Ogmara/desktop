@@ -155,4 +155,6 @@ src-tauri/                — Tauri Rust backend
 
 ## License
 
-MIT
+MIT. The Linux AppImage also contains libraries of Ubuntu under their own licenses, among them FFmpeg under the GPL.
+`usr/share/doc/ogmara/THIRD-PARTY.txt` inside the AppImage (`--appimage-extract` unpacks it) lists them with links to
+their source code.
