@@ -712,7 +712,8 @@ test('DM: a fresh own epoch is never picked from a partial view (fail closed)', 
   assert.match(own, /withRetry\(\(\) => getClient\(\)\.getKeyEnvelope\(/);
   // The new epoch is above locally known own epochs too.
   const send = fnBody(dmSrc, 'export async function ensureConvKeyForSend');
-  assert.match(send, /Math\.max\(mine, theirs, local, 0\) \+ 1/);
+  assert.match(fnBody(dmSrc, 'async function establishFresh'), /Math\.max\(mine, theirs, local, floor\) \+ 1/);
+  assert.match(send, /typeof fetched === 'string' \? 0 : fetched\.epoch/);
   // The node's max over ALL own devices joins the max; only an old node (404) is skipped.
   assert.match(own, /\.concat\(ownMaxOnNode\(convIdHex\)\)/);
   const nodeMax = fnBody(dmSrc, 'async function ownMaxOnNode');
@@ -723,12 +724,12 @@ test('DM: a fresh own epoch is never picked from a partial view (fail closed)', 
   assert.match(fnBody(dmSrc, 'function cachedLatest'), /if \(sendOnly && !sendable\.has\(k\)\) continue;/);
   assert.match(send, /const cached = cachedLatest\(convIdHex, ctx\.wallet, true\);/);
   assert.match(send, /const fetched: FetchResult = cached \? 'missing' : await fetchConvKey\(/);
-  assert.match(send, /usableForSend\(fetched\)\)\) \{\s*if \(currentSwitchGeneration\(\) === ctx\.generation\) sendable\.add\(/);
+  assert.match(send, /usableForSend\(fetched\)\)\) \{\s*if \(ctxCurrent\(ctx\)\) sendable\.add\(/);
   assert.match(fnBody(dmSrc, 'export async function coverPeerDevices'), /cachedLatest\(convIdHex, ctx\.wallet, true\)/);
   // A fetch never replaces a sendable key's bytes; a minted key becomes sendable only after the read-back.
   const fetchFn = fnBody(dmSrc, 'async function fetchConvKey');
   assert.match(fetchFn, /heldSend && !bytesEq\(heldSend, key\)[\s\S]*?return \{ key: heldSend, epoch: ep \};[\s\S]*?cacheConvKey\(/);
-  assert.match(fnBody(dmSrc, 'async function establishMyKey'), /const confirmed = await fetchConvKey(Uncached)?\([^\n]*\n[^\n]*\n\s*if \(currentSwitchGeneration\(\) === ctx\.generation\) sendable\.add\(/);
+  assert.match(fnBody(dmSrc, 'async function establishMyKey'), /const confirmed = await fetchConvKey(Uncached)?\([^\n]*\n[^\n]*\n\s*if \(ctxCurrent\(ctx\)\) sendable\.add\(/);
   // Round 6: a held send key at the minted epoch wins over ours (FWW winner adopted
   // concurrently); the read-back only adopts the epoch it asked for; fetches refuse
   // another or an unsafe epoch; the incoming-DM cover never fetches a key to wrap.
@@ -741,8 +742,8 @@ test('DM: a fresh own epoch is never picked from a partial view (fail closed)', 
   assert.match(est, /const heldSend = sendable\.has\(cacheKey\(convIdHex, epoch, ctx\.wallet\)\) \? convKeys\.get\(cacheKey\(convIdHex, epoch, ctx\.wallet\)\)/);
   assert.doesNotMatch(fnBody(dmSrc, 'export async function coverPeerDevices'), /cachedLatest\(convIdHex, ctx\.wallet\)/);
   // Round 8: a fresh epoch is above EVERY own key held (decrypt-only too), in send and re-key.
-  assert.match(send, /const local = Math\.max\(cachedLatest\(convIdHex, ctx\.wallet\)\?\.epoch \?\? 0,/);
-  assert.match(fnBody(dmSrc, 'export async function reKeyConversation'), /Math\.max\(mine, theirs, cachedLatest\(convIdHex, ctx\.wallet\)\?\.epoch \?\? 0, 0\) \+ 1/);
+  assert.match(fnBody(dmSrc, 'async function establishFresh'), /const local = cachedLatest\(convIdHex, ctx\.wallet\)\?\.epoch \?\? 0;/);
+  assert.match(fnBody(dmSrc, 'export async function reKeyConversation'), /const run = establishFresh\(ctx, conversationId, convIdHex, recipient\);/);
   // Re-key waits for, and registers in, the same establish dedupe as sends.
   const rekey = fnBody(dmSrc, 'export async function reKeyConversation');
   assert.match(rekey, /for \(let p = establishing\.get\(convIdHex\); p; p = establishing\.get\(convIdHex\)\) await p\.catch\(\(\) => undefined\);\s*const run = /);

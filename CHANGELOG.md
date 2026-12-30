@@ -5,6 +5,26 @@ All notable changes to the Ogmara desktop app will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.93.2] - 2026-12-30
+
+### Fixed
+
+- **A device that lost its encryption keys can read new direct messages again.** This happened when the keys were gone but
+  the device was still registered. It then could not read anything until the sender's key changed for another reason. Now
+  the sender's app makes a new key with the next message, or up to ten seconds later if it has just looked for new devices.
+  This needs a node with l2-node 0.167.0. Messages sent in the meantime stay unreadable on that device.
+- **Direct messages stay readable when the connection breaks while a new key is sent.** The app remembers which key
+  numbers it has used and takes a new one for the next attempt, also on older nodes and after changing the node.
+- Direct messages can be read with all keys in the key backup, including those that a program with the Rust SDK added.
+- A new device of the other person gets the key before your next message is sent, not after it. If the node is slow,
+  the app waits two seconds, or up to ten if a new key is needed and the current one still works for others.
+- **Two of your own devices that write to the same person at the same moment** no longer make two different keys with the
+  same number, if both use the same node. That could make messages unreadable for good. This needs a node with
+  l2-node 0.167.0.
+- If nobody on the other side could read a message with the current key and no new one can be made, the app now reports an
+  error and keeps your text, instead of sending something unreadable.
+- If you open another conversation while a message is being sent, the message no longer appears there.
+
 ## [1.93.1] - 2026-12-29
 
 ### Security

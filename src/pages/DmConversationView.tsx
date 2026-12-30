@@ -421,6 +421,8 @@ export const DmConversationView: Component<DmConversationProps> = (props) => {
     const signer = getSigner();
     if (!signer || !walletAddress()) return;
 
+    // The view stays when another conversation is opened during the send.
+    const peer = props.peerAddress;
     setSending(true);
     setSendError(null);
     try {
@@ -429,11 +431,12 @@ export const DmConversationView: Component<DmConversationProps> = (props) => {
       // and ride as `MediaDescriptor`s inside the message ciphertext — the node
       // never sees the file bytes, the real MIME, or the filename.
       const media = atts.map((a) => a.descriptor).filter((d): d is NonNullable<typeof d> => !!d);
-      const envelope = await buildEncryptedDm(props.peerAddress, text, undefined, media);
-      await client.sendDm(props.peerAddress, envelope);
-      setMessageInput('');
+      const envelope = await buildEncryptedDm(peer, text, undefined, media);
+      await client.sendDm(peer, envelope);
+      setMessageInput((cur) => (cur.trim() === text ? '' : cur));
       revokePreviewUrls(atts);
-      setAttachments([]);
+      setAttachments((cur) => cur.filter((a) => !atts.includes(a)));
+      if (props.peerAddress !== peer) return;
 
       // Optimistic: show sent message immediately. The DM bubble renders from the
       // decrypted display record (`dmDisplays`), not the raw payload, so seed it
@@ -524,23 +527,24 @@ export const DmConversationView: Component<DmConversationProps> = (props) => {
 
   const handleEdit = async () => {
     const edit = editingMsg();
-    if (!edit || !messageInput().trim()) return;
+    if (!edit || !messageInput().trim() || sending()) return;
+    const peer = props.peerAddress;
     setSending(true);
     try {
       const client = getClient();
       const newText = messageInput().trim();
       // Re-encrypt the new content under the conv_key and send as a DM edit
       // envelope via the same DM POST path as a fresh message.
-      const envelope = await buildEncryptedDmEditEnvelope(props.peerAddress, edit.msgId, newText);
-      await client.sendDm(props.peerAddress, envelope);
+      const envelope = await buildEncryptedDmEditEnvelope(peer, edit.msgId, newText);
+      await client.sendDm(peer, envelope);
       // Optimistic: show the new text immediately. The decrypt effect re-confirms
       // it from the re-encrypted server echo once `last_edited_at` advances.
       setDmDisplays((p) => ({ ...p, [edit.msgId]: { kind: 'text', text: newText } }));
       setLocalMessages((prev) => prev.map((m) =>
         msgIdToHex(m.msg_id) === edit.msgId ? { ...m, edited: true } : m,
       ));
-      setEditingMsg(null);
-      setMessageInput('');
+      setEditingMsg((cur) => (cur?.msgId === edit.msgId ? null : cur));
+      setMessageInput((cur) => (cur.trim() === newText ? '' : cur));
     } catch (err) {
       console.error('DM edit failed:', err);
     }
