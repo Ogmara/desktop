@@ -9,6 +9,7 @@
 
 import { Component, createResource, createSignal, createEffect, onCleanup, For, Show } from 'solid-js';
 import { buildPrivateChannelInviteUrl } from '@ogmara/sdk';
+import { channelTextProblem } from '../lib/channelCreate';
 import { t, currentLanguage } from '../i18n/init';
 import { getClient, getCurrentNodeUrl } from '../lib/api';
 import { buildChannelInviteUrl, copyToClipboard } from '../lib/share';
@@ -141,6 +142,8 @@ export const ChannelSettingsView: Component<ChannelSettingsProps> = (props) => {
   });
 
   const handleSaveInfo = async () => {
+    const problem = channelTextProblem(editName().trim(), editDesc().trim());
+    if (problem) { setInfoMsg(t(problem)); return; }
     setSaving(true);
     setInfoMsg('');
     try {

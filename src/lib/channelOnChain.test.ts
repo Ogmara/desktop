@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { findChannel, readChannelView, registerChannel, type ChannelOwner } from './channelOnChain.ts';
+import { findChannel, readChannelType, readChannelView, registerChannel, type ChannelOwner } from './channelOnChain.ts';
 import { TxUnknownError } from './txGuard.ts';
 
 const ME = 'aa'.repeat(32);
@@ -88,4 +88,11 @@ test('findChannel asks for the creator with the ID', async () => {
   assert.deepEqual(await findChannel('6162', view(ME.toUpperCase())), { id: 256, creator: ME });
   assert.deepEqual(asked, ['getChannelBySlug:6162', 'getChannelCreator:0100']);
   await assert.rejects(findChannel('6162', view('aa')));
+});
+
+test('the registered type: an empty answer is 0, an error is no answer', () => {
+  const answer = (data: unknown, error = '') => ({ data: { data }, error });
+  assert.equal(readChannelType(answer('')), 0);
+  assert.equal(readChannelType(answer('01')), 1);
+  for (const bad of [answer(null, 'x'), answer('', 'x'), answer('02'), {}, null]) assert.throws(() => readChannelType(bad));
 });

@@ -5,6 +5,49 @@ All notable changes to the Ogmara desktop app will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.94.0] - 2027-01-01
+
+### Added
+
+- **Creating a channel suggests a slug.** It is made from the display name while you type, also for Cyrillic and Japanese
+  kana. For Chinese characters there is a neutral suggestion that you can change. What you type yourself is never replaced.
+- **The app shows at once whether a slug is free.** It asks the smart contract. If a suggestion is taken, you get a free
+  one. If the slug you typed is taken, one is offered. A slug you registered
+  before is shown as yours, so you can finish a channel that was interrupted without paying again.
+
+### Changed
+
+- The form asks for the channel type and the name first. Once "Private" is selected, nothing is looked up.
+- **Private channels have no slug field any more.** Their slug was never registered and never unique, so a public channel
+  could always have the same one. The app now makes an internal slug. Existing private channels do not change.
+- Search asks the node and no longer looks only at the first 50 channels (l2-node 0.169.0). It shows up to 50 matches.
+
+### Fixed
+
+- **Creating a channel works with a node address that starts with `http://`.** If the node redirects to https, the app paid
+  for the channel, but never published it and did not join it. Messages and most other changes did not reach such a node
+  either, and there were no live updates. The app now uses the https address by itself.
+  If this happened to you: create the channel again with the same slug. You do not pay again, and the channel gets its name.
+- The data export works with an `http://` node address that redirects to https.
+- If the node does not confirm a new channel, the app says so.
+- **Names and descriptions that are too long are refused before the payment.** The node counts bytes, so 33 Cyrillic or 22
+  Chinese characters were already too long, and the channel was paid for but stayed without a name.
+- A contract call that the Klever node refuses is no longer signed. The app shows the reason instead of a message about
+  wrong fees.
+- **Creating a channel whose slug you already registered** completes it if it was never published. A finished channel is no
+  longer overwritten.
+- A private channel with the slug `ogmara` can no longer take the place of the official channel in the list.
+- Channel settings: names and descriptions that are too long for the node are refused with a clear message.
+- All texts of the form are translated.
+- **A node entered without `http://` or `https://` is tried with https first.** The app always used http. Nodes that only
+  have http, for example at home, are still found. In the settings, such an
+  address is only saved when a node answers.
+
+### Security
+
+- Updated `zbus` from 6.9.0 to 6.12.0 (RUSTSEC-2026-0740, RUSTSEC-2026-0752). This is shipped code, used for desktop
+  notifications on Linux.
+
 ## [1.93.2] - 2026-12-30
 
 ### Fixed

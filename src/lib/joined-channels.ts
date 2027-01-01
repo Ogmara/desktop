@@ -11,7 +11,7 @@
  */
 
 import { createSignal } from 'solid-js';
-import { DEFAULT_CHANNEL_SLUG } from './channel-org';
+import { isDefaultChannel } from './channelCreate';
 import { scopedGet, scopedSet, registerWalletSwitchReset, getWalletScope, SEP } from './walletScope';
 import { mergeJoinedSlot } from './joinedSlot';
 
@@ -22,7 +22,8 @@ function loadJoinedFromStorage(): Set<number> {
     const raw = scopedGet(STORAGE_KEY);
     if (!raw) return new Set();
     const arr = JSON.parse(raw);
-    if (Array.isArray(arr)) return new Set(arr);
+    // Versions before 1.94.0 could store an empty entry (`null`).
+    if (Array.isArray(arr)) return new Set(arr.filter((id) => Number.isSafeInteger(id)));
   } catch { /* ignore */ }
   return new Set();
 }
@@ -115,7 +116,7 @@ export function syncJoinedWithApi(
     // user discovers and joins other public channels explicitly. We still persist
     // below (changed=true) so storage is marked initialised and we don't reseed.
     for (const ch of apiChannels) {
-      if ((ch.slug === DEFAULT_CHANNEL_SLUG || ch.channel_type === 2) && !current.has(ch.channel_id)) {
+      if ((isDefaultChannel(ch) || ch.channel_type === 2) && !current.has(ch.channel_id)) {
         current.add(ch.channel_id);
       }
     }

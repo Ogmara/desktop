@@ -14,6 +14,7 @@
  */
 
 import { createSignal } from 'solid-js';
+import { isDefaultChannel } from './channelCreate';
 import { scopedGet, scopedSet, registerWalletSwitchReset } from './walletScope';
 
 /** A user-created sidebar group. Render order = position in `ChannelOrg.groups`. */
@@ -61,9 +62,6 @@ export const CHANNEL_ORG_VERSION = 1;
 
 const STORAGE_KEY = 'ogmara.channelOrg';
 const COLLAPSE_KEY = 'ogmara.groupCollapsed';
-
-/** Default channel always pinned at the top of the list, never grouped. */
-export const DEFAULT_CHANNEL_SLUG = 'ogmara';
 
 // Bounds — keep the synced blob small and reject abusive input. The settings
 // blob is hard-capped at 1 MiB on the node; these limits keep us far below it.
@@ -370,7 +368,7 @@ export function resolveSidebarLayout(channels: OrgChannel[], org: ChannelOrg): S
   const ungroupedAuto: OrgChannel[] = [];
 
   for (const ch of channels) {
-    if (ch.slug === DEFAULT_CHANNEL_SLUG) { defaultChannel = ch; continue; }
+    if (isDefaultChannel(ch)) { defaultChannel = ch; continue; }
     const p = org.placements[ch.channel_id];
     if (p && p.groupId && groupIndex.has(p.groupId)) {
       groupIndex.get(p.groupId)!.channels.push(ch);

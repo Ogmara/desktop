@@ -12,6 +12,7 @@ import {
   chooseNode, FIRST_PING_TIMEOUT_MS, type MeasuredNode, pingAgain, QUICK_LIMIT_MS, quickPick, rememberNodes,
   SEARCH_LIMIT_MS, SLOW_NODE_MS, SOURCE_LIMIT_MS, startCandidates, withLimit,
 } from './nodeLatency';
+import { nodeAddress } from './nodeAddress';
 import { pingOlderNodes, recentEndpoints } from './registryNodes';
 
 /**
@@ -80,6 +81,11 @@ export function getClient(): OgmaraClient {
  */
 export function getClientNodeUrl(): string {
   return client ? clientUrl : getCurrentNodeUrl();
+}
+
+/** The full address for a node the user typed; a bare host gets https if the node has it. Null: nobody answers. */
+export function completeNodeUrl(typed: string): Promise<string | null> {
+  return nodeAddress(typed, async (url) => (await pingNode(url, 4000, { allowPrivateHosts: true })) !== Infinity);
 }
 
 /** Reset the client (e.g., when node URL changes). */

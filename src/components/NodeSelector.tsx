@@ -9,6 +9,7 @@ import { Component, createResource, createSignal, For, Show } from 'solid-js';
 import { t } from '../i18n/init';
 import {
   activeNodeUrl,
+  completeNodeUrl,
   getAvailableNodes,
   switchNode,
   removeKnownNode,
@@ -111,12 +112,8 @@ export const NodeSelector: Component = () => {
     setAdding(true);
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
     try {
-      // Normalize: strip trailing slash + auto-prefix http:// for
-      // bare host:port input.
-      let url = raw.replace(/\/$/, '');
-      if (!/^https?:\/\//i.test(url)) {
-        url = `http://${url}`;
-      }
+      // Without an answer the check below says what is wrong.
+      const url = (await completeNodeUrl(raw)) ?? `https://${raw.replace(/\/+$/, '')}`;
 
       // SSRF guard check (LAN allowed on desktop).
       if (!validateNodeUrl(url, { allowPrivateHosts: true })) {
@@ -138,7 +135,7 @@ export const NodeSelector: Component = () => {
         const msg = e?.message || String(e);
         // The two most common Tauri/WebKit cases get specific hints.
         let hint = '';
-        if (/SSL|TLS|HTTPS|wrong version/i.test(msg)) {
+        if (/^https:/i.test(raw) && /SSL|TLS|wrong version/i.test(msg)) {
           hint = ' Looks like a TLS handshake failure — most L2 nodes serve plain HTTP on :41721. Try the same URL with `http://`.';
         } else if (/CORS|Access-Control/i.test(msg)) {
           hint = ` CORS rejected by the node. On the Odroid, set \`cors_origins = ["*"]\` in [api] of ogmara.toml and restart.`;
@@ -321,7 +318,7 @@ export const NodeSelector: Component = () => {
           <div class="node-manual">
             <input
               type="text"
-              placeholder="http://192.168.x.x:41721"
+              placeholder="node.example.org"
               value={manualUrl()}
               onInput={(e) => { setManualUrl(e.currentTarget.value); setAddError(''); }}
               onKeyPress={(e) => {

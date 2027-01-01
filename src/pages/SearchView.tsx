@@ -39,12 +39,12 @@ export const SearchView: Component = () => {
       const isHashtag = q.startsWith('#');
       const searchTerm = isHashtag ? q.slice(1).toLowerCase() : q.toLowerCase();
 
-      // Fetch posts, channels, and users in parallel. Posts and channels
-      // are filtered client-side; user search is server-side via the
+      // Fetch posts, channels, and users in parallel. Posts are
+      // filtered client-side, channels by nodes before l2-node 0.169.0 too; user search is server-side via the
       // dedicated `/api/v1/users/search` endpoint added in l2-node v0.32.0.
       const [newsResp, channelsResp, usersResp] = await Promise.all([
         client.listNews(1, 100).catch(() => ({ posts: [] })),
-        client.listChannels(1, 50).catch(() => ({ channels: [] })),
+        client.listChannels(1, 50, undefined, { q: searchTerm }).catch(() => ({ channels: [] })),
         // Skip user search for hashtag queries — `#tag` doesn't make sense
         // as a display-name prefix and the server would just return [].
         isHashtag

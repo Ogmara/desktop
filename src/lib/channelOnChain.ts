@@ -22,6 +22,17 @@ export function readChannelView(body: any): string | null {
   throw new Error('The contract could not be asked for the channel');
 }
 
+/**
+ * The registered type from `getChannelInfo`, of which this API returns the first
+ * value only. A zero comes back as an empty string.
+ */
+export function readChannelType(body: any): 0 | 1 {
+  const hex = body?.data?.data;
+  if (!body?.error && (hex === '' || hex === '00')) return 0;
+  if (!body?.error && hex === '01') return 1;
+  throw new Error('The contract could not be asked for the channel');
+}
+
 /** Who holds a channel name, asked through the contract's two views. */
 export async function findChannel(
   slugHex: string,

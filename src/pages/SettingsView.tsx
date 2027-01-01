@@ -8,11 +8,11 @@
  * - Wallet source always "Built-in" (no extension/K5)
  */
 
-import { Component, createSignal, createResource, Show } from 'solid-js';
+import { Component, createSignal, createResource, onCleanup, Show } from 'solid-js';
 import { t, setLanguage, currentLanguage, SUPPORTED_LANGUAGES } from '../i18n/init';
 import { getTheme, setTheme, getCustomTheme, setCustomTheme, clearCustomTheme, getDesignStyle, setDesignStyle, DESIGN_STYLES, type Theme, type CustomTheme, type DesignStyle, getColorScheme, setColorScheme, COLOR_SCHEMES, type ColorScheme } from '../lib/theme';
 import { getSetting, setSetting, currentCurrency, setCurrentCurrency } from '../lib/settings';
-import { switchNode } from '../lib/api';
+import { completeNodeUrl, switchNode } from '../lib/api';
 import { promptDialog } from '../components/Dialogs';
 import { SUPPORTED_CURRENCIES } from '../lib/prices';
 
@@ -154,6 +154,9 @@ export const SettingsView: Component = () => {
   const [nodeUrl, setNodeUrl] = createSignal(getSetting('nodeUrl'));
   /** What the field showed first: the app may have moved to another node since. */
   const shownNodeUrl = nodeUrl();
+  const [nodeUrlNote, setNodeUrlNote] = createSignal('');
+  let left = false;
+  onCleanup(() => { left = true; });
   const [compact, setCompact] = createSignal(getSetting('compactLayout'));
   const [mediaAutoload, setMediaAutoload] = createSignal(getSetting('mediaAutoload') || 'always');
   const [sounds, setSounds] = createSignal(getSetting('notificationSound'));
@@ -483,10 +486,11 @@ export const SettingsView: Component = () => {
               setExportStatus(t('settings_export_downloading'));
               try {
                 const client = getClient();
-                const nodeUrl = (client as any).nodeUrl;
                 // Host-bound auth headers (audit 2026-06-07): the client binds
                 // to the node's identity + a fresh nonce internally.
                 const authHeaders = await client.authHeaders('GET', '/api/v1/account/export');
+                // After the headers: they may have moved the address to https.
+                const nodeUrl = (client as any).nodeUrl;
                 setExportStatus('Fetching...');
                 const { invoke } = await import('@tauri-apps/api/core');
                 // Fetch via Rust — Tauri's HTTP plugin can't read large response bodies
@@ -518,24 +522,31 @@ export const SettingsView: Component = () => {
           type="text"
           class="settings-input"
           value={nodeUrl()}
-          placeholder="http://192.168.x.x:41721"
-          onInput={(e) => setNodeUrl(e.currentTarget.value)}
-          onBlur={() => {
-            // Normalize: trim trailing slash + auto-prefix http:// for
-            // bare host:port input. Then route through `switchNode` so
+          placeholder="node.example.org"
+          onInput={(e) => { setNodeUrl(e.currentTarget.value); setNodeUrlNote(''); }}
+          onBlur={async () => {
+            // Complete a bare host:port. Then route through `switchNode` so
             // the cached HTTP client AND WebSocket subscription both
             // reset onto the new node — previously this was a plain
             // setSetting and the app kept hitting the old URL until
             // the next launch.
-            let url = nodeUrl().trim().replace(/\/$/, '');
-            if (url === shownNodeUrl) return; // not changed by the user
-            if (url && !/^https?:\/\//i.test(url)) {
-              url = `http://${url}`;
-              setNodeUrl(url);
+            const typed = nodeUrl();
+            if (typed.trim().replace(/\/$/, '') === shownNodeUrl) return; // not changed by the user
+            setNodeUrlNote(t('loading'));
+            const url = await completeNodeUrl(typed);
+            // Edited again, or the page was left: a reload now would come as a surprise.
+            if (left || nodeUrl() !== typed) return;
+            if (url === null) {
+              setNodeUrlNote(t('landing_node_unreachable'));
+              return;
             }
+            setNodeUrl(url);
             switchNode(url);
           }}
         />
+        <Show when={nodeUrlNote()}>
+          <div class="settings-status" role="status">{nodeUrlNote()}</div>
+        </Show>
       </section>
 
       <style>{`

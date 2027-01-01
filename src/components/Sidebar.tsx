@@ -83,10 +83,10 @@ import {
   assignChannel,
   clearPlacement,
   resetToAlphabetical,
-  DEFAULT_CHANNEL_SLUG,
   type OrgChannel,
   type ResolvedGroup,
 } from '../lib/channel-org';
+import { isDefaultChannel } from '../lib/channelCreate';
 import { downloadChannelOrg } from '../lib/settings-sync';
 import { NewsFeedTopics } from './NewsFeedTopics';
 import { confirmDialog, promptDialog } from './Dialogs';
@@ -762,7 +762,7 @@ export const Sidebar: Component<{ onNavigate?: () => void }> = (props) => {
       loading: allChannels.loading, liveOwner: liveListOwner, wallet: me, authReady: authStatus() === 'ready',
     })) return;
     if (baselineInFlight === me || !isUnreadBaselinePending(me)) return;
-    const def = (all ?? []).find((ch) => ch.slug === DEFAULT_CHANNEL_SLUG);
+    const def = (all ?? []).find((ch) => isDefaultChannel(ch));
     if (!def) return; // retried on the next live list
     baselineInFlight = me;
     getClient().markChannelRead(def.channel_id)
@@ -786,11 +786,11 @@ export const Sidebar: Component<{ onNavigate?: () => void }> = (props) => {
   const channels = createMemo(() => {
     const all = allChannels() || [];
     if (authStatus() !== 'ready') {
-      return all.filter((ch) => ch.slug === DEFAULT_CHANNEL_SLUG);
+      return all.filter((ch) => isDefaultChannel(ch));
     }
     const joined = joinedSignal(); // reactive — memo re-runs when join/leave changes it
     return all.filter((ch) =>
-      ch.slug === DEFAULT_CHANNEL_SLUG || joined.has(ch.channel_id),
+      isDefaultChannel(ch) || joined.has(ch.channel_id),
     );
   });
 
