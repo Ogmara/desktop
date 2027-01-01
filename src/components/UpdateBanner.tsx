@@ -10,7 +10,7 @@ import {
   openReleasePage, skipUpdate, updateInfo, updateLater, updateNoticeVisible, updatePhase,
 } from '../lib/updates';
 
-const KNOWN_ERRORS = ['network', 'signature', 'write', 'disk_full', 'restart'];
+const KNOWN_ERRORS = ['network', 'no_info', 'signature', 'write', 'disk_full', 'restart'];
 export const updateErrorText = (code: string): string =>
   t(`update_error_${KNOWN_ERRORS.includes(code) ? code : 'failed'}`);
 

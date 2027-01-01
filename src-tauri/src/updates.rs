@@ -226,7 +226,9 @@ fn code(error: &Error) -> &'static str {
         | Error::SignatureUtf8(_)
         | Error::MissingSignedVersion
         | Error::SignedVersionMismatch { .. } => "signature",
-        Error::Reqwest(_) | Error::Network(_) | Error::ReleaseNotFound => "network",
+        Error::Reqwest(_) | Error::Network(_) => "network",
+        // GitHub answered, but not with the file about the newest version.
+        Error::ReleaseNotFound => "no_info",
         Error::Io(e) => io_code(e),
         _ => "failed",
     }

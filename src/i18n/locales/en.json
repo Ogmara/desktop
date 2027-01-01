@@ -747,6 +747,7 @@
   "update_saved": "Downloaded and verified. Close the app and install this file:",
   "update_saved_appimage": "Downloaded and verified. Close the app and start this file from now on:",
   "update_error_network": "GitHub could not be reached. Try again later.",
+  "update_error_no_info": "GitHub has no update information right now. Try again later.",
   "update_error_signature": "The update is not signed by Ogmara and was not installed. Your app is unchanged.",
   "update_error_write": "The new version could not be saved. Your app is unchanged.",
   "update_error_disk_full": "There is not enough free disk space. Your app is unchanged.",

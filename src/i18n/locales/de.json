@@ -747,6 +747,7 @@
   "update_saved": "Heruntergeladen und geprüft. Schließe die App und installiere diese Datei:",
   "update_saved_appimage": "Heruntergeladen und geprüft. Schließe die App und starte ab jetzt diese Datei:",
   "update_error_network": "GitHub war nicht erreichbar. Versuche es später noch einmal.",
+  "update_error_no_info": "Auf GitHub gibt es gerade keine Update-Informationen. Versuche es später noch einmal.",
   "update_error_signature": "Das Update ist nicht von Ogmara signiert und wurde nicht installiert. Deine App ist unverändert.",
   "update_error_write": "Die neue Version konnte nicht gespeichert werden. Deine App ist unverändert.",
   "update_error_disk_full": "Es ist nicht genug Speicherplatz frei. Deine App ist unverändert.",

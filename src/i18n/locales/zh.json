@@ -743,6 +743,7 @@
   "update_saved": "已下载并验证。请关闭应用并安装此文件：",
   "update_saved_appimage": "已下载并验证。请关闭应用，今后启动此文件：",
   "update_error_network": "无法连接 GitHub。请稍后再试。",
+  "update_error_no_info": "GitHub 上目前没有更新信息。请稍后再试。",
   "update_error_signature": "此更新没有 Ogmara 的签名，未安装。您的应用没有变化。",
   "update_error_write": "无法保存新版本。您的应用没有变化。",
   "update_error_disk_full": "磁盘空间不足。您的应用没有变化。",

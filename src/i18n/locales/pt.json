@@ -747,6 +747,7 @@
   "update_saved": "Baixada e verificada. Feche o app e instale este arquivo:",
   "update_saved_appimage": "Baixada e verificada. Feche o app e inicie este arquivo a partir de agora:",
   "update_error_network": "Não foi possível acessar o GitHub. Tente mais tarde.",
+  "update_error_no_info": "O GitHub não tem informações de atualização no momento. Tente mais tarde.",
   "update_error_signature": "A atualização não está assinada pela Ogmara e não foi instalada. Seu app não mudou.",
   "update_error_write": "Não foi possível salvar a nova versão. Seu app não mudou.",
   "update_error_disk_full": "Não há espaço livre suficiente no disco. Seu app não mudou.",
