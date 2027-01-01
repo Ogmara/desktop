@@ -20,6 +20,7 @@
  * `index.tsx`); that is handled by `uploadMedia(..., { encrypted: true })`.
  */
 
+import { whileBusy } from './busy.ts';
 import { encryptFile, encryptThumbnail, decryptMedia, stripMediaMetadata, type MediaDescriptor } from '@ogmara/sdk';
 import { getClient } from './api';
 
@@ -46,7 +47,9 @@ const THUMB_MAX = 320;
  * `tnonce`) let a recipient decrypt it. For images an encrypted thumbnail is
  * generated + uploaded so the bubble can render a small preview cheaply.
  */
-export async function encryptAndUploadFile(file: File): Promise<MediaDescriptor> {
+export const encryptAndUploadFile = (file: File): Promise<MediaDescriptor> => whileBusy(() => encryptAndUpload(file));
+
+async function encryptAndUpload(file: File): Promise<MediaDescriptor> {
   const client = getClient();
   // Private photo data (place, time, device) goes first: every recipient can
   // decrypt the file, and the node can't clean it.

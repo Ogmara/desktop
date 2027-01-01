@@ -15,6 +15,7 @@ import { getClient } from '../lib/api';
 import { authStatus, walletAddress, getSigner, isRegistered } from '../lib/auth';
 import { navigate, goBack } from '../lib/router';
 import { kleverAvailable, lookupChannelSlug, registerChannelOnChain } from '../lib/klever';
+import { busyWhile } from '../lib/busy';
 import { addJoinedChannel } from '../components/Sidebar';
 import { addJoinedChannelFor } from '../lib/joined-channels';
 import { vaultListAccounts } from '../lib/vault';
@@ -30,6 +31,8 @@ export const ChannelCreateView: Component = () => {
   const [channelType, setChannelType] = createSignal(0); // 0=Public, 1=ReadPublic, 2=Private
   const [rules, setRules] = createSignal('');
   const [submitting, setSubmitting] = createSignal(false);
+  // Between the payment and the publishing.
+  busyWhile(submitting);
   const [error, setError] = createSignal('');
 
   const [status, setStatus] = createSignal('');

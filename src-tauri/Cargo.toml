@@ -1,6 +1,6 @@
 [package]
 name = "ogmara-desktop"
-version = "1.94.0"
+version = "1.95.0"
 edition = "2021"
 authors = ["Ogmara Contributors"]
 license = "MIT"
@@ -15,8 +15,13 @@ crate-type = ["lib", "cdylib", "staticlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon"] }
+# >= 2.11.6: GHSA-w28w-mhc8-qvjv, GHSA-7gmj-67g7-phm9.
+tauri = { version = "2.13.1", features = ["tray-icon"] }
 tauri-plugin-notification = "2"
+# One running copy per user: two would write the same wallet store.
+tauri-plugin-single-instance = "2.5"
+# Only driven from Rust (src/updates.rs); the page has no permission for it.
+tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["rustls-tls", "system-proxy"] }
 tauri-plugin-window-state = "2"
 # `unsafe-headers`: lets a request pass `Origin: ""` to send no Origin header.
 # api.bitcoin.me (wallet prices) answers 403 to any foreign Origin, including
@@ -25,13 +30,19 @@ tauri-plugin-window-state = "2"
 tauri-plugin-http = { version = "2", features = ["unsafe-headers"] }
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-dialog = "2"
-tauri-plugin-fs = "2"
+# >= 2.5.2: GHSA-9g54-6x48-9vpw.
+tauri-plugin-fs = "2.8"
 serde = { version = "1.0", features = ["derive"] }
 # >= 1.0.157: RUSTSEC-2026-0650 / -0649 / -0659 (stack overflow and RawValue validation on untrusted JSON).
 serde_json = "1.0.157"
 dirs = "6"
 ureq = { version = "3", features = ["native-tls"] }
-tokio = { version = "1", features = ["rt"] }
+tokio = { version = "1", features = ["rt", "macros", "sync"] }
+base64 = "0.22"
+# Not used directly: lets the updater go through a SOCKS proxy (`ALL_PROXY`).
+# Must be the version that tauri-plugin-updater uses, otherwise it has no effect. Raise both together.
+reqwest = { version = "0.13", default-features = false, features = ["socks"] }
+semver = "1"
 aes-gcm = "0.11"
 sha2 = "0.11"
 hkdf = "0.13"
@@ -40,7 +51,9 @@ zeroize = "1.9"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Notices when the page process dies. The same version as Tauri's (wry).
-webkit2gtk = "2.0.2"
+webkit2gtk = "3"
+# Closes inherited files before another program starts. Already in the tree.
+libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # Reads the machine id without starting a process. Already in the tree (hyper-util).

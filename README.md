@@ -69,6 +69,18 @@ xcode-select --install
 - [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
 - [WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) (pre-installed on Windows 10/11)
 
+## Updates
+
+The app looks for a new version once a day and shows a notice. Nothing is downloaded or installed
+without your click, and you can switch the check off in the settings. GitHub sees your IP address when
+the app checks. The app only installs files that are signed with the Ogmara update key.
+
+- **AppImage, Windows:** the app updates itself. An AppImage keeps its old file name.
+- **deb, macOS:** the app downloads and verifies the file, you install it.
+
+Versions before 1.95.0 have to be updated by hand once. On Windows choose "Do not uninstall" in the
+installer, and never "Delete the application data": that folder holds your wallets.
+
 ## Check a Download
 
 From version 1.90.0 on, every release has a file `SHA256SUMS` with the checksum of each

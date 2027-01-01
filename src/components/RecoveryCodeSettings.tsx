@@ -17,6 +17,7 @@
  * and are wiped then.
  */
 import { Component, For, Show, createSignal, onCleanup, onMount } from 'solid-js';
+import { busyWhile } from '../lib/busy';
 import { formatRecoveryCode, generateRecoveryCode, parseRecoveryCode } from '@ogmara/sdk';
 import { t } from '../i18n/init';
 import {
@@ -53,6 +54,8 @@ export const RecoveryCodeSettings: Component = () => {
   const [msg, setMsg] = createSignal('');
   const [busy, setBusy] = createSignal(false);
   const [restoreInput, setRestoreInput] = createSignal('');
+  // The code is shown only once.
+  busyWhile(() => step() !== 'intro' || busy());
   let codeBytes: Uint8Array | null = null;
 
   const wipe = () => {

@@ -12,6 +12,7 @@
 mod linux;
 mod navigation;
 mod store_crypto;
+mod updates;
 
 use std::collections::HashMap;
 use std::fs;
@@ -50,6 +51,9 @@ struct SecureFileStore {
     /// is unrecoverable. The milder form is a lost update, where one writer's
     /// snapshot silently reverts a delete.
     write_lock: Mutex<()>,
+    /// Set while an update ends the app: no save may begin then. Changed only
+    /// under `write_lock`.
+    frozen: std::sync::atomic::AtomicBool,
 }
 
 /// Build a non-clobbering `.corrupt.bak` sidecar path next to `path`.
@@ -171,6 +175,7 @@ impl SecureFileStore {
             data: Mutex::new(data),
             poisoned: std::sync::atomic::AtomicBool::new(poisoned),
             write_lock: Mutex::new(()),
+            frozen: std::sync::atomic::AtomicBool::new(false),
         };
         if needs_upgrade {
             // Rewrite the plaintext store encrypted, immediately. `save()`
@@ -185,6 +190,12 @@ impl SecureFileStore {
             }
         }
         store
+    }
+
+    /// Refuse or allow saves. Returns once a running save is complete.
+    fn freeze(&self, frozen: bool) {
+        let _writing = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.frozen.store(frozen, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Remove leftover `.secure-store.tmp*` files from crashed saves.
@@ -202,8 +213,8 @@ impl SecureFileStore {
             let name = entry.file_name();
             let name = name.to_string_lossy();
             if name.starts_with(&prefix) {
-                // Skip anything recent: there is no single-instance guard, so a
-                // second running copy may be mid-save, and deleting its temp
+                // Skip anything recent: without a D-Bus session a second copy
+                // can still run and be mid-save, and deleting its temp
                 // between create and rename fails that save. A crashed leftover
                 // is not time-critical.
                 if let Ok(meta) = entry.metadata() {
@@ -233,6 +244,9 @@ impl SecureFileStore {
             .write_lock
             .lock()
             .map_err(|e| format!("write lock error: {e}"))?;
+        if self.frozen.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("the app is being updated".into());
+        }
 
         let data = self.data.lock().map_err(|e| format!("lock error: {e}"))?;
         // Ensure parent directory exists
@@ -1282,10 +1296,24 @@ fn update_tray_badge(app: tauri::AppHandle, rgba: Vec<u8>, width: u32, height: u
     Ok(())
 }
 
+/// Without DECORATIONS and FULLSCREEN: decorations are always off (own title bar),
+/// fullscreen is unused.
+fn window_state_flags() -> tauri_plugin_window_state::StateFlags {
+    use tauri_plugin_window_state::StateFlags;
+    StateFlags::POSITION | StateFlags::SIZE | StateFlags::MAXIMIZED | StateFlags::VISIBLE
+}
+
+fn save_window_state(app: &tauri::AppHandle) {
+    use tauri_plugin_window_state::AppHandleExt;
+    let _ = app.save_window_state(window_state_flags());
+}
+
 /// Show the main window and restore its saved position.
 fn restore_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
+        // `set_focus` does nothing for a minimised window.
+        let _ = window.unminimize();
         // Restore saved position (window manager may not preserve it after hide)
         if let Some(saved) = app.try_state::<SavedPosition>() {
             if let Some(pos) = saved.0.lock().ok().and_then(|mut g| g.take()) {
@@ -1309,11 +1337,22 @@ pub fn run() {
         .join("org.ogmara.desktop");
     #[cfg(target_os = "linux")]
     linux::separate_media_registry(&app_data_dir);
-    let secure_store = SecureFileStore::new(app_data_dir);
 
     tauri::Builder::default()
+        // First of all plugins: a second copy brings the first one to the front and ends
+        // here, before it has touched the wallet store.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| restore_window(app)))
+        .plugin(
+            tauri::plugin::Builder::<_>::new("secure-store")
+                .setup(move |app, _| {
+                    app.manage(SecureFileStore::new(app_data_dir));
+                    Ok(())
+                })
+                .build(),
+        )
         .manage(SavedPosition(Mutex::new(None)))
-        .manage(secure_store)
+        .manage(updates::Updates::default())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(navigation::guard())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_http::init())
@@ -1322,14 +1361,7 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(
             tauri_plugin_window_state::Builder::new()
-                .with_state_flags(
-                    tauri_plugin_window_state::StateFlags::POSITION
-                        | tauri_plugin_window_state::StateFlags::SIZE
-                        | tauri_plugin_window_state::StateFlags::MAXIMIZED
-                        | tauri_plugin_window_state::StateFlags::VISIBLE,
-                    // Deliberately omit DECORATIONS and FULLSCREEN — decorations
-                    // are always false (custom title bar), fullscreen is unused.
-                )
+                .with_state_flags(window_state_flags())
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
@@ -1350,6 +1382,11 @@ pub fn run() {
             save_decrypted_file,
             fetch_and_save,
             update_tray_badge,
+            updates::update_info,
+            updates::update_check,
+            updates::update_download,
+            updates::update_cancel,
+            updates::update_install,
         ])
         .setup(|app| {
             // Build system tray menu
@@ -1367,7 +1404,7 @@ pub fn run() {
                 .menu(&menu)
                 .title("Ogmara Desktop")
                 .tooltip("Ogmara Desktop")
-                .menu_on_left_click(false)
+                .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
                         restore_window(app);
@@ -1405,13 +1442,7 @@ pub fn run() {
                             }
                         }
                         // Save window state to disk for persistence across restarts
-                        use tauri_plugin_window_state::AppHandleExt;
-                        let _ = window_clone.app_handle().save_window_state(
-                            tauri_plugin_window_state::StateFlags::POSITION
-                                | tauri_plugin_window_state::StateFlags::SIZE
-                                | tauri_plugin_window_state::StateFlags::MAXIMIZED
-                                | tauri_plugin_window_state::StateFlags::VISIBLE,
-                        );
+                        save_window_state(window_clone.app_handle());
                         // Prevent the window from actually closing
                         api.prevent_close();
                         // Hide it to the system tray
@@ -1470,6 +1501,7 @@ mod tests {
             data: Mutex::new(data),
             poisoned: std::sync::atomic::AtomicBool::new(false),
             write_lock: Mutex::new(()),
+            frozen: std::sync::atomic::AtomicBool::new(false),
         }
     }
 

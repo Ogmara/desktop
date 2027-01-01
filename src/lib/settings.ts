@@ -116,6 +116,16 @@ export interface Settings {
    * (D34). Install-scoped, capped.
    */
   kv2Nodes: Record<string, number>;
+
+  /** App updates (updates.ts). They belong to the install and are not synced. */
+  updateCheck: boolean;
+  /** Time (ms) of the last automatic or manual check, and of the last that got an answer. */
+  updateLastCheck: number;
+  updateLastSuccess: number;
+  /** The newer version found last, '' for none. */
+  updateFound: string;
+  updateSkipped: string;
+  updateLater: { version: string; until: number } | null;
 }
 
 const defaults: Settings = {
@@ -152,6 +162,12 @@ const defaults: Settings = {
   kleverNetwork: 'mainnet',
   kleverNetworkPinned: false,
   kv2Nodes: {},
+  updateCheck: true,
+  updateLastCheck: 0,
+  updateLastSuccess: 0,
+  updateFound: '',
+  updateSkipped: '',
+  updateLater: null,
 };
 
 /**

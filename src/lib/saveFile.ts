@@ -3,6 +3,7 @@
  * `blob:` URLs, so a plain `<a download>` does nothing on Linux.
  */
 import { invoke } from '@tauri-apps/api/core';
+import { whileBusy } from './busy.ts';
 
 /** Resolves to false when the user closed the dialog. */
 export async function saveBlobUrl(url: string, name: string): Promise<boolean> {
@@ -11,8 +12,8 @@ export async function saveBlobUrl(url: string, name: string): Promise<boolean> {
   const bytes = await res.arrayBuffer();
   // The sender chose the name. The app shortens it properly; this only bounds the header.
   const short = name.length > 300 ? name.slice(0, 250) + name.slice(-50) : name;
-  return invoke<boolean>('save_decrypted_file', bytes, {
+  return whileBusy(() => invoke<boolean>('save_decrypted_file', bytes, {
     // Without replacing them, half a surrogate pair makes encodeURIComponent throw.
     headers: { 'x-filename': encodeURIComponent(short.replace(/\p{Surrogate}/gu, '_')) },
-  });
+  }));
 }

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Take libwayland-client out of a built AppImage and check that it can play videos.
+# Make a built AppImage ready for release: no libwayland-client, working video plugins,
+# and the licences of the bundled libraries.
 #
-# The bundled copy is as old as the build system. The graphics driver always comes
+# A bundled libwayland-client is as old as the build system. The graphics driver always comes
 # from the user's system, and a newer one does not work with the older library:
 # the page process aborts with "Could not create default EGL display:
 # EGL_BAD_PARAMETER" and the window stays empty. Every system with a graphics
@@ -15,7 +16,7 @@ set -euo pipefail
 [ $# -eq 1 ] || { echo "error: expected exactly one file, got $#" >&2; exit 1; }
 image=$(readlink -f "$1")
 # The packer Tauri downloaded to build this same file.
-packer=${APPIMAGE_PACKER:-$HOME/.cache/tauri/linuxdeploy-plugin-appimage.AppImage}
+packer=${APPIMAGE_PACKER:-$(dirname "$image")/tools/linuxdeploy-plugin-appimage.AppImage}
 [ -f "$packer" ] || { echo "error: no AppImage packer at $packer" >&2; exit 1; }
 
 work=$(mktemp -d)
@@ -25,8 +26,7 @@ chmod +x "$work/packer" "$image"
 
 cd "$work"
 "$image" --appimage-extract > /dev/null
-[ -n "$(find squashfs-root -name 'libwayland-client.so*')" ] || {
-  echo "error: no libwayland-client in the AppImage; is this script still needed?" >&2; exit 1; }
+# Since Tauri 2.13 it is usually not in there any more.
 find squashfs-root -name 'libwayland-client.so*' -print -delete
 
 # The plugin paths are set before the script that finds APPDIR when the AppImage was extracted.

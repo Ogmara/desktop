@@ -5,6 +5,36 @@ All notable changes to the Ogmara desktop app will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.95.0] - 2027-01-01
+
+### Added
+
+- **The app tells you about new versions and updates itself.** It looks once a day and shows a notice. Nothing is
+  downloaded or installed without your click. You can postpone or skip a version, look by hand and switch the check
+  off in the settings. GitHub sees your IP address when the app checks.
+  - AppImage and Windows: the app installs the update and restarts. An AppImage keeps its old file name.
+  - deb and macOS: the app downloads and verifies the file, you install it.
+  - Only files signed with the Ogmara update key are accepted, and only if they are newer.
+  - The restart waits while a payment, an upload or a change of your wallets is running.
+
+### Changed
+
+- **The app runs only once.** Starting it again shows the window that is already open. Two copies could write the same
+  wallet file before.
+- Tauri 2.13.1 and its plugins (before: 2.10.3).
+- The node details no longer show the app's version as the version of the node.
+
+### Fixed
+
+- **Windows: the uninstaller warns before it deletes your wallets.** Its option "Delete the application data" did not say
+  that the wallets are in there.
+- **Linux: a closed AppImage no longer stays mounted** while a browser or video player that it opened is still running.
+
+### Security
+
+- Tauri: GHSA-w28w-mhc8-qvjv, GHSA-7gmj-67g7-phm9, and GHSA-9g54-6x48-9vpw in its file plugin. This is shipped code. They need a
+  foreign page inside the app's window, which the app has refused since 1.93.1.
+
 ## [1.94.0] - 2027-01-01
 
 ### Added

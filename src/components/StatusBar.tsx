@@ -4,6 +4,8 @@ import { NodeSelector } from './NodeSelector';
 import { AnchorBadge } from './AnchorBadge';
 import { activeNodeUrl, getClient, getCurrentNodeUrl } from '../lib/api';
 import type { AnchorStatus } from '@ogmara/sdk';
+import { navigate } from '../lib/router';
+import { APP_VERSION, availableUpdate } from '../lib/updates';
 
 /** Format seconds into a human-readable "X ago" string. */
 function formatAge(seconds: number): string {
@@ -74,7 +76,14 @@ export const StatusBar: Component = () => {
         </span>
       </Show>
       <NodeSelector />
-      <span class="status-version">v{__APP_VERSION__}</span>
+      <button
+        class="status-version"
+        classList={{ 'status-version-update': !!availableUpdate() }}
+        title={availableUpdate() ? t('update_available', { version: availableUpdate() }) : t('settings_updates_title')}
+        onClick={() => navigate('/settings')}
+      >
+        v{APP_VERSION}{availableUpdate() ? ' ↑' : ''}
+      </button>
 
       {/* Node info dialog */}
       <Show when={showInfo()}>
@@ -116,10 +125,6 @@ export const StatusBar: Component = () => {
             <div class="node-info-row">
               <span>{t('node_info_peers')}</span>
               <span>{stats()?.peers ?? '—'}</span>
-            </div>
-            <div class="node-info-row">
-              <span>{t('node_info_version')}</span>
-              <span>v{__APP_VERSION__}</span>
             </div>
 
             <button class="node-info-close" onClick={() => setShowInfo(false)}>
@@ -191,7 +196,8 @@ export const StatusBar: Component = () => {
           background: var(--color-success);
           color: #1a1a1a;
         }
-        .status-version { margin-left: auto; opacity: 0.5; }
+        .status-version { margin-left: auto; opacity: 0.5; font-size: inherit; color: inherit; cursor: pointer; }
+        .status-version-update { opacity: 1; color: var(--color-accent-primary); }
 
         .node-info-overlay {
           position: fixed;
@@ -248,4 +254,3 @@ export const StatusBar: Component = () => {
   );
 };
 
-declare const __APP_VERSION__: string;

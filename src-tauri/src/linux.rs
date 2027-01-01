@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -63,6 +64,11 @@ fn without_appdir(value: &OsStr, appdir: &Path) -> Option<OsString> {
 
 /// A command for a program of the user's system. The AppImage points the library and
 /// plugin paths at its own, older files, which other programs must not load.
+///
+/// The program inherits no open files except stdin, stdout and stderr. The AppImage's
+/// start program hands the app a pipe without the close-on-exec flag and keeps the old
+/// file mounted until every copy of it is closed, so after an update the old version
+/// would stay in memory and on disk.
 pub fn system_command(program: &str) -> std::process::Command {
     let mut command = std::process::Command::new(program);
     if let Some(appdir) = std::env::var_os("APPDIR").filter(|dir| dir.len() > 1) {
@@ -80,6 +86,14 @@ pub fn system_command(program: &str) -> std::process::Command {
             };
         }
         command.env_remove("GST_REGISTRY");
+    }
+    // SAFETY: runs between fork and exec, and is a single system call. Before Linux
+    // 5.11 it fails and the files stay open, which does no harm to the program.
+    unsafe {
+        command.pre_exec(|| {
+            libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC);
+            Ok(())
+        });
     }
     command
 }
@@ -108,6 +122,18 @@ mod tests {
         );
         assert_eq!(clean("/tmp/.mount_ogmaraX/usr/lib/:"), None);
         assert_eq!(clean("/tmp/.mount_ogmaraXY/lib"), Some("/tmp/.mount_ogmaraXY/lib".into()));
+    }
+
+    #[test]
+    fn programs_inherit_no_open_files() {
+        // A copy made with dup has no close-on-exec flag, like the AppImage's pipe.
+        let fd = unsafe { libc::dup(0) };
+        assert!(fd > 2);
+        let test = format!("[ ! -e /proc/self/fd/{fd} ]");
+        let open = |mut c: std::process::Command| !c.args(["-c", &test]).status().unwrap().success();
+        assert!(open(std::process::Command::new("sh")));
+        assert!(!open(system_command("sh")));
+        unsafe { libc::close(fd) };
     }
 
     #[test]

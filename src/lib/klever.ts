@@ -19,6 +19,7 @@ import { publicKeyArg } from './contractKeyArg';
 import { activeKeySpelling, isUnrevokedDelegation, waitForTransaction } from './contractTx';
 import { t } from '../i18n/init';
 import { requireTxConfirmation } from './txConfirm';
+import { beginBusy, whileBusy } from './busy';
 import { stripBidi } from './sanitize';
 import { getSetting } from './settings';
 
@@ -164,6 +165,7 @@ async function fetchWithTimeout(url: string, init?: RequestInit): Promise<Respon
 const TX_MIN_INTERVAL_MS = 2000;
 let lastTxBroadcastAt = 0;
 let txInFlight = false;
+let txDone = () => {};
 
 function acquireTxSlot(): void {
   if (txInFlight) {
@@ -174,11 +176,13 @@ function acquireTxSlot(): void {
     throw new Error('Please wait a moment before sending another transaction');
   }
   txInFlight = true;
+  txDone = beginBusy();
 }
 
 function releaseTxSlot(success: boolean): void {
   if (success) lastTxBroadcastAt = Date.now();
   txInFlight = false;
+  txDone();
 }
 
 // --- Helpers ---
@@ -837,10 +841,10 @@ export async function revokeDevice(devicePubKeyHex: string): Promise<string> {
  * result yet after about 40 seconds. Throws with the reason if it failed.
  */
 export function waitForTxResult(txHash: string): Promise<boolean> {
-  return waitForTransaction(async () => {
+  return whileBusy(() => waitForTransaction(async () => {
     const resp = await fetchWithTimeout(`${kleverProvider.api}/v1.0/transaction/${txHash}`);
     return resp.ok ? ((await resp.json())?.data?.transaction ?? null) : null;
-  });
+  }));
 }
 
 /**

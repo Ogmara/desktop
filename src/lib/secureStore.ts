@@ -28,6 +28,7 @@
  */
 
 import { invoke } from '@tauri-apps/api/core';
+import { whileBusy } from './busy.ts';
 
 /** Read a value from the OS credential store. Returns null if not found. */
 export async function getItemAsync(key: string): Promise<string | null> {
@@ -36,12 +37,12 @@ export async function getItemAsync(key: string): Promise<string | null> {
 
 /** Write a value to the OS credential store. */
 export async function setItemAsync(key: string, value: string): Promise<void> {
-  await invoke('secure_store_set', { key, value });
+  await whileBusy(() => invoke('secure_store_set', { key, value }));
 }
 
 /** Delete a value from the OS credential store. */
 export async function deleteItemAsync(key: string): Promise<void> {
-  await invoke('secure_store_delete', { key });
+  await whileBusy(() => invoke('secure_store_delete', { key }));
 }
 
 /**
@@ -54,7 +55,7 @@ export async function deleteItemAsync(key: string): Promise<void> {
  */
 export async function deleteManyAsync(keys: string[]): Promise<void> {
   if (keys.length === 0) return;
-  await invoke('secure_store_delete_many', { keys });
+  await whileBusy(() => invoke('secure_store_delete_many', { keys }));
 }
 
 /**
@@ -122,5 +123,5 @@ export async function storeHealth(): Promise<{ poisoned: boolean; machineBound: 
  * stored, so nothing can be forgotten.
  */
 export async function wipeVaultStore(): Promise<void> {
-  await invoke('secure_store_wipe_vault');
+  await whileBusy(() => invoke('secure_store_wipe_vault'));
 }

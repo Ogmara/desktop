@@ -69,6 +69,8 @@ import { activeNodeUrl } from './lib/api';
 import { ImageLightbox } from './components/ImageLightbox';
 import { DialogHost } from './components/Dialogs';
 import { KeyVaultBanner } from './components/KeyVaultBanner';
+import { UpdateBanner, UpdateCurtain } from './components/UpdateBanner';
+import { startUpdateChecks } from './lib/updates';
 import { route, navigate, goBack } from './lib/router';
 
 type AppState = 'loading' | 'locked' | 'unlocked';
@@ -81,6 +83,7 @@ export const App: Component = () => {
   const [showPinPrompt, setShowPinPrompt] = createSignal(false);
 
   onMount(async () => {
+    startUpdateChecks();
     await initializeVault();
 
     // Listen for app restore from tray — reconnect WS + refresh data
@@ -265,6 +268,7 @@ export const App: Component = () => {
       {/* Lock screen */}
       <Show when={appState() === 'locked'}>
         <LockScreen onUnlock={handleUnlock} />
+        <UpdateBanner floating />
       </Show>
 
       {/* Main app */}
@@ -352,6 +356,9 @@ export const App: Component = () => {
           {/* Message-key backups paused to protect the node's key vault
               (unreadable / missing copy): Retry or Replace backup. */}
           <KeyVaultBanner />
+
+          {/* Outside the block that needs a node. */}
+          <UpdateBanner />
 
           {/* Network activity indicator — animates when API calls are in flight,
               shows a "connecting…" label after 1.2s of slow loading. */}
@@ -528,6 +535,8 @@ export const App: Component = () => {
       {/* PIN re-prompt for outgoing transactions — shown only when app-lock
           is enabled. Mounted at root so it overlays any route. */}
       <TxConfirmModal />
+
+      <UpdateCurtain />
     </>
   );
 };

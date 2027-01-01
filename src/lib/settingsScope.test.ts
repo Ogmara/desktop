@@ -30,6 +30,8 @@ const INSTALL = [
   'kleverNetworkPinned', 'kv2Nodes',
   'sidebarCollapsed', 'channelsExpanded', 'defaultLandingView', 'currency',
   'defaultFeed',
+  // desktop 1.95.0: app updates are the same for every account.
+  'updateCheck', 'updateLastCheck', 'updateLastSuccess', 'updateFound', 'updateSkipped', 'updateLater',
   // Deliberately global: they identify WHICH account is active, so scoping
   // them to that account is self-referential and unbootstrappable.
   'walletAddress', 'walletSource',

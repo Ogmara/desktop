@@ -187,6 +187,28 @@ chmod +x src-tauri/target/release/bundle/appimage/*.AppImage
 ./src-tauri/target/release/bundle/appimage/*.AppImage
 ```
 
+## App updates
+
+A build from source only tells about new versions. Packagers of a distribution switch that off:
+
+```bash
+OGMARA_NO_UPDATES=1 npm run tauri build
+```
+
+**Keys.** `src-tauri/update-keys/active.pub` and `standby.pub` are the public keys the app accepts. Both are
+made with `minisign -G -W` (minisign 2, which makes post-quantum SLH-DSA keys). The secret half of the active key is the secret `UPDATE_SIGNING_KEY` of the GitHub
+environment `release`. The other one is never uploaded. If the active key is lost or has leaked, put the
+spare one into `UPDATE_SIGNING_KEY` and ship a release that has a new pair: the spare key as `active.pub`,
+a new one as `standby.pub`.
+
+**Testing the update.** A `-beta` build takes the address of another beta's `latest.json`:
+
+```bash
+OGMARA_UPDATE_URL=https://github.com/Ogmara/desktop/releases/download/v1.95.1-beta/latest.json ./ogmara-1.95.0-beta-linux-x86_64.AppImage
+```
+
+A debug build also takes any address, and a key (the whole `.pub` file) from `OGMARA_UPDATE_PUBKEY`.
+
 ## Features
 
 - System tray with unread badge

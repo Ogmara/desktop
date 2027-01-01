@@ -33,6 +33,9 @@ import { vaultDecryptAllToRaw, vaultIsEncrypted } from '../lib/vault';
 import { enableNotifications, disableNotifications } from '../lib/push';
 import { PinSetup } from '../PinSetup';
 import { RecoveryCodeSettings } from '../components/RecoveryCodeSettings';
+import { UpdateActions, UpdateStatus } from '../components/UpdateBanner';
+import { APP_VERSION, checkForUpdate, lastUpdateCheck, updateInfo, updatePhase } from '../lib/updates';
+import { whileBusy } from '../lib/busy';
 
 const LANGUAGE_NAMES: Record<string, string> = {
   en: 'English',
@@ -42,6 +45,49 @@ const LANGUAGE_NAMES: Record<string, string> = {
   ja: '日本語',
   zh: '中文',
   ru: 'Русский',
+};
+
+/** Version, update check and the switch for it. */
+const UpdateSection: Component = () => {
+  const [auto, setAuto] = createSignal(getSetting('updateCheck'));
+  const running = () => ['checking', 'downloading', 'installing', 'ready'].includes(updatePhase().kind);
+  return (
+    <section class="settings-section">
+      <h3>{t('settings_updates_title')}</h3>
+      <div class="settings-row">
+        <span class="settings-label">
+          Ogmara {APP_VERSION}{updateInfo()?.beta ? ' beta' : ''}{updateInfo()?.package ? ` (${updateInfo()!.package})` : ''}
+        </span>
+      </div>
+      <Show when={updateInfo()?.mode !== 'off'} fallback={<p class="settings-hint">{t('update_by_system')}</p>}>
+        <label class="settings-toggle">
+          <input
+            type="checkbox"
+            checked={auto()}
+            onChange={(e) => {
+              setAuto(e.currentTarget.checked);
+              setSetting('updateCheck', e.currentTarget.checked);
+            }}
+          />
+          {t('settings_updates_auto')}
+        </label>
+        <p class="settings-hint">{t('settings_updates_privacy')}</p>
+        <UpdateStatus />
+        <div class="update-actions">
+          <UpdateActions />
+          <button type="button" class="update-btn-secondary" disabled={running()} onClick={() => void checkForUpdate(true)}>
+            {t(updatePhase().kind === 'checking' ? 'update_checking' : 'update_check_now')}
+          </button>
+        </div>
+        <div class="settings-status">
+          <Show when={updatePhase().kind === 'current'}>{t('update_current')} </Show>
+          <Show when={lastUpdateCheck()}>
+            {t('update_last_check', { time: new Date(lastUpdateCheck()).toLocaleString() })}
+          </Show>
+        </div>
+      </Show>
+    </section>
+  );
 };
 
 /** Security section — PIN lock setup/removal and auto-lock timeout. */
@@ -110,8 +156,10 @@ const PinLockSection: Component = () => {
               // setup writes it last.
               const cryptoKey = await verifyPin(pin);
               if (cryptoKey) {
-                await vaultDecryptAllToRaw(cryptoKey);
-                await removePin(pin);
+                await whileBusy(async () => {
+                  await vaultDecryptAllToRaw(cryptoKey);
+                  await removePin(pin);
+                });
                 setPinEnabled(false);
                 setStatus(t('pin_removed') || 'PIN removed');
               } else {
@@ -494,13 +542,13 @@ export const SettingsView: Component = () => {
                 setExportStatus('Fetching...');
                 const { invoke } = await import('@tauri-apps/api/core');
                 // Fetch via Rust — Tauri's HTTP plugin can't read large response bodies
-                const json = await invoke('fetch_and_save', {
+                const json = await whileBusy(() => invoke<string>('fetch_and_save', {
                   url: `${nodeUrl}/api/v1/account/export`,
                   headers: authHeaders,
-                }) as string;
+                }));
                 setExportStatus('Saving file...');
                 const filename = `ogmara-export-${walletAddress()?.slice(0, 8)}.json`;
-                const saved = await invoke('save_export_file', { filename, content: json });
+                const saved = await whileBusy(() => invoke('save_export_file', { filename, content: json }));
                 setExportStatus(saved ? t('settings_export_success') || 'Export saved!' : '');
               } catch (e: any) {
                 const url = (getClient() as any)?.nodeUrl || '?';
@@ -548,6 +596,8 @@ export const SettingsView: Component = () => {
           <div class="settings-status" role="status">{nodeUrlNote()}</div>
         </Show>
       </section>
+
+      <UpdateSection />
 
       <style>{`
         .settings-view { padding: var(--spacing-lg); overflow-y: auto; height: 100%; max-width: 600px; }

@@ -11,6 +11,7 @@
 
 import { createSignal } from 'solid-js';
 import { createHealthGuard } from './healthGuard';
+import { beginBusy } from './busy';
 
 const [pendingRequests, setPendingRequests] = createSignal(0);
 export { pendingRequests };
@@ -80,6 +81,12 @@ export function installNetworkActivityTracker(): void {
       refreshSlowTimer();
     }
 
+    // Anything that changes something elsewhere: uploads, messages, payments.
+    const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+    const done = method === 'GET' || method === 'HEAD' ? undefined : beginBusy();
+    // A request that never ends must not block an update for ever.
+    if (done) setTimeout(done, 60 * 60_000);
+
     try {
       const resp = await originalFetch(input, init);
       if (isHealth && resp.ok) {
@@ -87,6 +94,7 @@ export function installNetworkActivityTracker(): void {
       }
       return resp;
     } finally {
+      done?.();
       if (isTracked) {
         setPendingRequests((n) => Math.max(0, n - 1));
         refreshSlowTimer();
