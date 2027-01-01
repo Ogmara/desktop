@@ -5,6 +5,10 @@ All notable changes to the Ogmara desktop app will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.95.1] - 2027-01-01
+
+Test build: the target for trying the in-app update from 1.95.0. No other change.
+
 ## [1.95.0] - 2027-01-01
 
 ### Added
